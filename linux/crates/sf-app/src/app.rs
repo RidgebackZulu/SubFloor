@@ -12,6 +12,10 @@ use sf_gfx::wgpu;
 use sf_gfx::widgets::WidgetRenderer;
 use std::time::{Duration, Instant};
 
+/// The smallest window, in points, the panel is laid out for at full size.
+const DESIGN_W: f32 = 1400.0;
+const DESIGN_H: f32 = 950.0;
+
 pub struct Gfx {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -43,6 +47,12 @@ pub struct App {
     pub adapter: String,
     /// Save the settings as they change (off for headless runs).
     pub autosave: bool,
+    timer: Option<sf_gfx::timer::GpuTimer>,
+    hw: crate::hw::HwMonitor,
+    /// Milliseconds spent waiting for the next frame from the compositor, and presenting it.
+    pub acquire_ms: f32,
+    pub present_ms: f32,
+    render_ms: f32,
     pending_paint: Option<Paint>,
 }
 
@@ -92,6 +102,11 @@ impl App {
             show_help: false,
             adapter: gfx.adapter.clone(),
             autosave: true,
+            timer: sf_gfx::timer::GpuTimer::new(&gfx.device, &gfx.queue),
+            hw: crate::hw::HwMonitor::new(),
+            acquire_ms: 0.0,
+            present_ms: 0.0,
+            render_ms: 0.0,
             pending_paint: None,
         };
         app.update_colormap(&gfx.queue);
@@ -131,6 +146,12 @@ impl App {
         encoder: &mut wgpu::CommandEncoder,
     ) -> egui::PlatformOutput {
         let t0 = Instant::now();
+        if let Some(t) = &mut self.timer {
+            t.begin_frame(&gfx.device);
+        }
+        if self.settings.show_perf {
+            self.hw.update();
+        }
         let dt = t0.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = t0;
         if dt > 0.0 {
@@ -140,6 +161,14 @@ impl App {
         self.radio.poll(&self.settings);
 
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        // The panel is laid out for at least DESIGN_W × DESIGN_H points; a smaller window (a tiled
+        // one, say) shows all of it, scaled down, rather than spilling controls over each other.
+        let logical = (size[0] as f32 / ppp, size[1] as f32 / ppp);
+        let fit = (logical.0 / DESIGN_W).min(logical.1 / DESIGN_H).clamp(0.55, 1.0);
+        if (self.ctx.zoom_factor() - fit).abs() > 1e-3 {
+            self.ctx.set_zoom_factor(fit);
+        }
+        let ppp = ppp * self.ctx.zoom_factor();
         let time = self.started.elapsed().as_secs_f32();
         let mut skin = Skin::new(ppp, self.pal.clone());
         let mut changed = false;
@@ -230,8 +259,8 @@ impl App {
             row_px: 1.0,
             time_s: time,
         };
-        self.display.prepare(&gfx.device, &gfx.queue, encoder, &params);
-        self.widgets.prepare(&gfx.device, &gfx.queue, size, ppp, time, &skin.widgets);
+        self.display.prepare(&gfx.device, &gfx.queue, encoder, &params, self.timer.as_ref());
+        self.widgets.prepare(&gfx.device, &gfx.queue, encoder, size, ppp, time, &skin.widgets, self.pal.backdrop);
 
         let primitives = self.ctx.tessellate(full.shapes, full.pixels_per_point);
         // A frame that was laid out but never drawn still owes its texture updates.
@@ -254,46 +283,68 @@ impl App {
             }
         }
         let extra = self.egui_renderer.update_buffers(&gfx.device, &gfx.queue, &mut encoder, &paint.primitives, &paint.screen);
+        let t0 = Instant::now();
         let b = self.pal.backdrop;
-        {
+        // Three passes (panel, display, interface), so each can be timed on the GPU.
+        let clear = wgpu::LoadOp::Clear(wgpu::Color { r: b[0] as f64, g: b[1] as f64, b: b[2] as f64, a: 1.0 });
+        for stage in 1..=3usize {
             let mut pass = encoder
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("frame"),
+                    label: Some(sf_gfx::timer::STAGES[stage]),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: target,
                         depth_slice: None,
                         resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color { r: b[0] as f64, g: b[1] as f64, b: b[2] as f64, a: 1.0 }),
-                            store: wgpu::StoreOp::Store,
-                        },
+                        ops: wgpu::Operations { load: if stage == 1 { clear } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store },
                     })],
                     depth_stencil_attachment: None,
-                    timestamp_writes: None,
+                    timestamp_writes: self.timer.as_ref().and_then(|t| t.render_writes(stage)),
                     occlusion_query_set: None,
                     multiview_mask: None,
                 })
                 .forget_lifetime();
-            self.widgets.draw(&mut pass);
-            self.display.draw(&mut pass, size);
-            self.egui_renderer.render(&mut pass, &paint.primitives, &paint.screen);
+            match stage {
+                1 => self.widgets.draw(&mut pass),
+                2 => self.display.draw(&mut pass, size),
+                _ => self.egui_renderer.render(&mut pass, &paint.primitives, &paint.screen),
+            }
+        }
+        if let Some(t) = &self.timer {
+            t.resolve(&mut encoder);
         }
         gfx.queue.submit(extra.into_iter().chain(std::iter::once(encoder.finish())));
+        if let Some(t) = &mut self.timer {
+            t.after_submit();
+        }
         for id in &paint.textures.free {
             self.egui_renderer.free_texture(id);
         }
         paint.textures.clear();
+        self.render_ms += (t0.elapsed().as_secs_f32() * 1000.0 - self.render_ms) * 0.1;
     }
 
     fn perf_lines(&self, size: [u32; 2]) -> Vec<String> {
         let st = self.radio.stats;
         vec![
             format!("GPU      {}", self.adapter),
-            format!("FRAME    {:.0} fps   CPU {:.2} ms   {}×{} px", self.fps, self.cpu_ms, size[0], size[1]),
+            format!("FRAME    {:.0} fps   {}×{} px", self.fps, size[0], size[1]),
+            format!(
+                "CPU ms   layout {:.2}   submit {:.2}   wait for frame {:.1}   present {:.1}",
+                self.cpu_ms, self.render_ms, self.acquire_ms, self.present_ms
+            ),
+            match &self.timer {
+                Some(t) => format!("GPU ms   waterfall {:.2}   panel {:.2}   display {:.2}   ui {:.2}", t.ms[0], t.ms[1], t.ms[2], t.ms[3]),
+                None => "GPU ms   (this GPU has no timestamp queries)".into(),
+            },
+            format!(
+                "REDRAWS  waterfall {} lines last frame, {} full   faceplate {}",
+                self.display.last_wf_lines, self.display.full_redraws, self.widgets.cache_redraws
+            ),
             format!("SOURCE   {:.3} MS/s   load {:.0} %   dropped {}", st.samples_per_s / 1e6, st.source_load * 100.0, st.dropped_samples),
             format!("FFT      {} pt   {:.0}/s   frames dropped {}", self.settings.fft_size, st.ffts_per_s, st.dropped_frames),
             format!("HISTORY  {} rows   {:.0} MB on the GPU", self.display.depth(), self.display.history_bytes() as f64 / 1048576.0),
             format!("FLOOR    {:.1} dBFS   level {:.1} dBFS", self.radio.noise_floor_db, self.radio.level_db),
+            format!("SENSORS  {}", if self.hw.line.is_empty() { "…" } else { &self.hw.line }),
         ]
     }
 

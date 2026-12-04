@@ -20,6 +20,7 @@ struct Uniforms {
     misc2: vec4<f32>,       // fill on, peak on, glow, persistence normalisation
     persist: vec4<u32>,     // persistence width, height
     misc3: vec4<f32>,       // persistence decay, scale (px per dp), waterfall gamma, _
+    wf2: vec4<u32>,         // texture line of the newest row, texture height
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -28,6 +29,8 @@ struct Uniforms {
 @group(0) @binding(3) var<storage, read> trace: array<vec4<f32>>;  // live dB, peak dB, _, _ per column
 @group(0) @binding(4) var<storage, read> colormap: array<vec4<f32>, 1024>;
 @group(0) @binding(5) var<storage, read> persist_r: array<f32>;
+
+@group(2) @binding(0) var wf_tex: texture_2d<f32>;
 
 @group(1) @binding(0) var<uniform> uc: Uniforms;
 @group(1) @binding(1) var<storage, read> trace_c: array<vec4<f32>>;
@@ -71,13 +74,13 @@ fn bin(row: u32, i: u32) -> f32 {
     return select(v.x, v.y, (i & 1u) == 1u);
 }
 
-@fragment
-fn fs_waterfall(in: VsOut) -> @location(0) vec4<f32> {
-    let local = in.pos.xy - u.wf_rect.xy;
-    let bg = cmap(0.0);
-    let age = u32(floor(local.y / u.view.w));
+const EMPTY_DB: f32 = -999.0;
+
+/// The level, in dB, of waterfall pixel column `x` for the row `age` rows old (EMPTY_DB where
+/// there is no data).
+fn waterfall_db(x: f32, age: u32) -> f32 {
     if (age >= u.wf.w) {
-        return vec4<f32>(bg + dither(in.pos.xy), 1.0);
+        return EMPTY_DB;
     }
     let depth = u.wf.y;
     let row = (u.wf.x + depth - 1u - age) % depth;
@@ -85,27 +88,49 @@ fn fs_waterfall(in: VsOut) -> @location(0) vec4<f32> {
     let nb = m.w;
     let px_hz = u.view.z / u.wf_rect.z;
     // The pixel's left edge relative to the row's first bin, in two parts to keep f32 precise.
-    let rel0 = (u.view.x - m.x) + (u.view.y - m.y) + floor(local.x) * px_hz;
+    let rel0 = (u.view.x - m.x) + (u.view.y - m.y) + x * px_hz;
     let b0 = rel0 / m.z;
     let b1 = (rel0 + px_hz) / m.z;
     if (b1 <= 0.0 || b0 >= nb || nb < 2.0) {
-        return vec4<f32>(bg + dither(in.pos.xy), 1.0);
+        return EMPTY_DB;
     }
-    var v: f32;
     if (b1 - b0 <= 1.0) {
         // Zoomed in past the bins: interpolate between bin centres.
         let c = clamp((b0 + b1) * 0.5 - 0.5, 0.0, nb - 1.0);
         let i = u32(floor(c));
-        v = mix(bin(row, i), bin(row, min(i + 1u, u32(nb) - 1u)), fract(c));
-    } else {
-        // Several bins per pixel: their maximum, so narrow signals never vanish.
-        let i0 = u32(max(floor(b0), 0.0));
-        let i1 = u32(min(ceil(b1), nb));
-        let stride = max(1u, (i1 - i0) / 64u);
-        v = -400.0;
-        for (var i = i0; i < i1; i += stride) {
-            v = max(v, bin(row, i));
-        }
+        return mix(bin(row, i), bin(row, min(i + 1u, u32(nb) - 1u)), fract(c));
+    }
+    // Several bins per pixel: their maximum, so narrow signals never vanish (at most 64 reads).
+    let i0 = u32(max(floor(b0), 0.0));
+    let i1 = u32(min(ceil(b1), nb));
+    let stride = max(1u, (i1 - i0 + 63u) / 64u);
+    var v = -400.0;
+    for (var i = i0; i < i1; i += stride) {
+        v = max(v, bin(row, i));
+    }
+    return v;
+}
+
+// Draws waterfall rows into the ring texture, as dB (levels and colours are applied when it is
+// shown, so changing them costs nothing). Texture line L holds the row (L − newest line) mod
+// height rows old. Only new rows are drawn each frame.
+@fragment
+fn fs_waterfall_tex(in: VsOut) -> @location(0) vec4<f32> {
+    let h = u.wf2.y;
+    let line = u32(floor(in.pos.y));
+    let age = (line + h - u.wf2.x) % h;
+    return vec4<f32>(waterfall_db(floor(in.pos.x), age), 0.0, 0.0, 1.0);
+}
+
+// Shows the ring texture, newest row at the top, through the levels and the colour map.
+@fragment
+fn fs_waterfall_blit(in: VsOut) -> @location(0) vec4<f32> {
+    let local = in.pos.xy - u.wf_rect.xy;
+    let h = u.wf2.y;
+    let line = (u.wf2.x + u32(max(floor(local.y), 0.0))) % h;
+    let v = textureLoad(wf_tex, vec2<i32>(i32(floor(local.x)), i32(line)), 0).r;
+    if (v < -900.0) {
+        return vec4<f32>(cmap(0.0) + dither(in.pos.xy), 1.0);
     }
     let level = pow(clamp((v - u.levels.x) / u.levels.y, 0.0, 1.0), u.misc3.z);
     return vec4<f32>(cmap(level) + dither(in.pos.xy), 1.0);

@@ -39,7 +39,8 @@ pub fn device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), St
     };
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("subfloor"),
-        required_features: wgpu::Features::empty(),
+        // GPU timings for the stats, where the GPU offers them.
+        required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
         required_limits: limits,
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
         memory_hints: wgpu::MemoryHints::Performance,

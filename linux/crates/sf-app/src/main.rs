@@ -2,6 +2,7 @@
 
 mod app;
 mod gpu;
+mod hw;
 mod radio;
 mod settings;
 mod theme;
@@ -291,7 +292,11 @@ fn start(el: &ActiveEventLoop, settings: Settings) -> Result<Running, String> {
 }
 
 fn draw(r: &mut Running) {
-    let frame = match r.surface.get_current_texture() {
+    let t_acquire = std::time::Instant::now();
+    let acquired = r.surface.get_current_texture();
+    let acquire_ms = t_acquire.elapsed().as_secs_f32() * 1000.0;
+    r.app.acquire_ms += (acquire_ms - r.app.acquire_ms) * 0.1;
+    let frame = match acquired {
         wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
         wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
             r.surface.configure(&r.gfx.device, &r.config);
@@ -307,7 +312,9 @@ fn draw(r: &mut Running) {
     let platform = r.app.frame(&r.gfx, input, size, ppp, &mut encoder);
     r.app.render(&r.gfx, encoder, &view, size);
     r.window.pre_present_notify();
+    let t_present = std::time::Instant::now();
     r.gfx.queue.present(frame);
+    r.app.present_ms += (t_present.elapsed().as_secs_f32() * 1000.0 - r.app.present_ms) * 0.1;
     r.egui.handle_platform_output(&r.window, platform);
 }
 
@@ -341,7 +348,8 @@ fn screenshot(settings: Settings, args: &Args, path: &str) -> Result<(), String>
     while started.elapsed().as_secs_f32() < args.seconds || frames < 3 {
         let t = started.elapsed().as_secs_f32();
         let mut input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(args.size.0, args.size.1))),
+            // In interface points, which the app's fit-to-window zoom makes larger than the window's.
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(args.size.0, args.size.1) / app.ctx.zoom_factor())),
             time: Some(started.elapsed().as_secs_f64()),
             focused: true,
             ..Default::default()

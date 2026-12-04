@@ -648,3 +648,21 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let n = (hash12(in.pos.xy) - 0.5) / 255.0;
     return vec4<f32>(c.rgb + vec3<f32>(n) * c.a, c.a);
 }
+
+// MARK: The cached faceplate
+
+@group(1) @binding(0) var cache: texture_2d<f32>;
+
+@vertex
+fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let x = f32((i << 1u) & 2u);
+    let y = f32(i & 2u);
+    return vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
+}
+
+// The faceplate (panels, wells, grooves, screws) changes only with the layout or the theme, so it
+// is drawn once into a texture and copied each frame.
+@fragment
+fn fs_blit(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(cache, vec2<i32>(i32(pos.x), i32(pos.y)), 0);
+}

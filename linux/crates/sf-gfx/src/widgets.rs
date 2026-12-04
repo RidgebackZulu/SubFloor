@@ -62,8 +62,30 @@ struct Globals {
     screen: [f32; 4],
 }
 
+impl Kind {
+    /// Parts of the faceplate that never move: drawn once into the cache.
+    fn is_static(k: u32) -> bool {
+        k == Kind::Panel as u32 || k == Kind::Well as u32 || k == Kind::Groove as u32 || k == Kind::Screw as u32
+    }
+}
+
+struct Cache {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    group: wgpu::BindGroup,
+    size: [u32; 2],
+    key: u64,
+}
+
 pub struct WidgetRenderer {
     pipeline: wgpu::RenderPipeline,
+    blit_pipeline: wgpu::RenderPipeline,
+    cache_layout: wgpu::BindGroupLayout,
+    cache: Option<Cache>,
+    format: wgpu::TextureFormat,
+    n_static: u32,
+    /// Times the faceplate cache was redrawn.
+    pub cache_redraws: u64,
     layout: wgpu::BindGroupLayout,
     globals: wgpu::Buffer,
     instances: wgpu::Buffer,
@@ -133,6 +155,45 @@ impl WidgetRenderer {
             multiview_mask: None,
             cache: None,
         });
+        let cache_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("faceplate cache"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let blit_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("faceplate blit"),
+            bind_group_layouts: &[None, Some(&cache_layout)],
+            immediate_size: 0,
+        });
+        let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("faceplate blit"),
+            layout: Some(&blit_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_full"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_blit"),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("widget globals"),
             size: std::mem::size_of::<Globals>() as u64,
@@ -142,7 +203,21 @@ impl WidgetRenderer {
         let capacity = 256;
         let instances = Self::make_instances(device, capacity);
         let group = Self::make_group(device, &layout, &globals, &instances);
-        Self { pipeline, layout, globals, instances, capacity, group, count: 0 }
+        Self {
+            pipeline,
+            blit_pipeline,
+            cache_layout,
+            cache: None,
+            format,
+            n_static: 0,
+            cache_redraws: 0,
+            layout,
+            globals,
+            instances,
+            capacity,
+            group,
+            count: 0,
+        }
     }
 
     fn make_instances(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
@@ -170,27 +245,105 @@ impl WidgetRenderer {
         })
     }
 
-    /// Uploads this frame's widgets.
-    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2], scale: f32, time_s: f32, widgets: &[Widget]) {
-        if widgets.len() > self.capacity {
-            self.capacity = widgets.len().next_power_of_two();
+    /// Uploads this frame's widgets, and redraws the faceplate cache when the faceplate changed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        size: [u32; 2],
+        scale: f32,
+        time_s: f32,
+        widgets: &[Widget],
+        backdrop: [f32; 3],
+    ) {
+        // The faceplate first, then everything that moves.
+        let mut ordered: Vec<Widget> = widgets.iter().filter(|w| Kind::is_static(w.kind[0])).copied().collect();
+        self.n_static = ordered.len() as u32;
+        ordered.extend(widgets.iter().filter(|w| !Kind::is_static(w.kind[0])).copied());
+        if ordered.len() > self.capacity {
+            self.capacity = ordered.len().next_power_of_two();
             self.instances = Self::make_instances(device, self.capacity);
             self.group = Self::make_group(device, &self.layout, &self.globals, &self.instances);
         }
         let globals = Globals { screen: [size[0] as f32, size[1] as f32, scale, time_s] };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
-        if !widgets.is_empty() {
-            queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(widgets));
+        if !ordered.is_empty() {
+            queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&ordered));
         }
-        self.count = widgets.len() as u32;
+        self.count = ordered.len() as u32;
+
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            bytemuck::cast_slice::<Widget, u8>(&ordered[..self.n_static as usize]).hash(&mut h);
+            (size, scale.to_bits(), backdrop.map(f32::to_bits)).hash(&mut h);
+            h.finish()
+        };
+        if self.cache.as_ref().is_none_or(|c| c.size != size) {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("faceplate"),
+                size: wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("faceplate cache"),
+                layout: &self.cache_layout,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }],
+            });
+            self.cache = Some(Cache { _texture: texture, view, group, size, key: key.wrapping_add(1) });
+        }
+        let cache = self.cache.as_mut().expect("cache");
+        if cache.key != key {
+            cache.key = key;
+            self.cache_redraws += 1;
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("faceplate"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &cache.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: backdrop[0] as f64,
+                            g: backdrop[1] as f64,
+                            b: backdrop[2] as f64,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if self.n_static > 0 {
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &self.group, &[]);
+                pass.draw(0..6, 0..self.n_static);
+            }
+        }
     }
 
+    /// Draws the cached faceplate, then the moving parts.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.count == 0 {
-            return;
+        if let Some(c) = &self.cache {
+            pass.set_pipeline(&self.blit_pipeline);
+            pass.set_bind_group(1, &c.group, &[]);
+            pass.draw(0..3, 0..1);
         }
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.group, &[]);
-        pass.draw(0..6, 0..self.count);
+        if self.count > self.n_static {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.group, &[]);
+            pass.draw(0..6, self.n_static..self.count);
+        }
     }
 }

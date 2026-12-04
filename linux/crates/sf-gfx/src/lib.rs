@@ -4,4 +4,5 @@ pub use egui_wgpu::wgpu;
 
 pub mod colormap;
 pub mod display;
+pub mod timer;
 pub mod widgets;

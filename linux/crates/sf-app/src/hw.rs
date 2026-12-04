@@ -1,0 +1,97 @@
+//! Temperatures, clocks and fans from sysfs, for the stats overlay: a GPU that is throttling (or
+//! a fan that never spins up, as can happen on MacBooks under Linux) shows here.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub struct HwMonitor {
+    gpu: Option<PathBuf>,
+    gpu_hwmon: Option<PathBuf>,
+    cpu_hwmon: Option<PathBuf>,
+    fans: Vec<PathBuf>,
+    last: Option<Instant>,
+    pub line: String,
+}
+
+fn read(p: &Path) -> Option<String> {
+    std::fs::read_to_string(p).ok().map(|s| s.trim().to_string())
+}
+
+fn hwmons(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir).map(|it| it.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default()
+}
+
+impl HwMonitor {
+    pub fn new() -> Self {
+        // The AMD GPU (vendor 0x1002), else the first DRM card with a busy counter.
+        let mut gpu = None;
+        let mut cards: Vec<PathBuf> = hwmons(Path::new("/sys/class/drm"))
+            .into_iter()
+            .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("card") && !n.to_string_lossy().contains('-')))
+            .collect();
+        cards.sort();
+        for c in &cards {
+            let dev = c.join("device");
+            if read(&dev.join("vendor")).as_deref() == Some("0x1002") {
+                gpu = Some(dev);
+                break;
+            }
+        }
+        let gpu_hwmon = gpu.as_ref().and_then(|g| hwmons(&g.join("hwmon")).into_iter().next());
+        let mut cpu_hwmon = None;
+        let mut fans = Vec::new();
+        for h in hwmons(Path::new("/sys/class/hwmon")) {
+            let name = read(&h.join("name")).unwrap_or_default();
+            if name == "coretemp" || name == "k10temp" {
+                cpu_hwmon.get_or_insert(h.clone());
+            }
+            for i in 1..=4 {
+                let f = h.join(format!("fan{i}_input"));
+                if f.exists() {
+                    fans.push(f);
+                }
+            }
+        }
+        Self { gpu, gpu_hwmon, cpu_hwmon, fans, last: None, line: String::new() }
+    }
+
+    /// Reads the sensors at most once a second.
+    pub fn update(&mut self) {
+        if self.last.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.last = Some(Instant::now());
+        let mut parts = Vec::new();
+        if let Some(g) = &self.gpu {
+            let busy = read(&g.join("gpu_busy_percent")).map(|b| format!("{b} % busy")).unwrap_or_default();
+            let clock = read(&g.join("pp_dpm_sclk"))
+                .and_then(|s| s.lines().find(|l| l.contains('*')).map(|l| l.split_whitespace().nth(1).unwrap_or("").to_string()))
+                .unwrap_or_default();
+            let temp = self
+                .gpu_hwmon
+                .as_ref()
+                .and_then(|h| read(&h.join("temp1_input")))
+                .and_then(|t| t.parse::<f32>().ok())
+                .map(|t| format!("{:.0}°C", t / 1000.0))
+                .unwrap_or_default();
+            let power = self
+                .gpu_hwmon
+                .as_ref()
+                .and_then(|h| read(&h.join("power1_average")).or_else(|| read(&h.join("power1_input"))))
+                .and_then(|p| p.parse::<f32>().ok())
+                .map(|p| format!("{:.0} W", p / 1e6))
+                .unwrap_or_default();
+            parts.push(format!("GPU {temp} {clock} {busy} {power}").split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+        if let Some(c) = &self.cpu_hwmon
+            && let Some(t) = read(&c.join("temp1_input")).and_then(|t| t.parse::<f32>().ok())
+        {
+            parts.push(format!("CPU {:.0}°C", t / 1000.0));
+        }
+        let rpm: Vec<String> = self.fans.iter().filter_map(|f| read(f)).map(|r| format!("{r} rpm")).collect();
+        if !rpm.is_empty() {
+            parts.push(format!("fans {}", rpm.join(" / ")));
+        }
+        self.line = if parts.is_empty() { "no sensors readable".into() } else { parts.join("   ") };
+    }
+}

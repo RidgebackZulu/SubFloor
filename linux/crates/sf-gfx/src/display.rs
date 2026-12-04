@@ -26,7 +26,19 @@ pub struct Uniforms {
     pub misc2: [f32; 4],
     pub persist: [u32; 4],
     pub misc3: [f32; 4],
+    pub wf2: [u32; 4],
 }
+
+/// The waterfall's ring texture: rows are drawn into it once, as they arrive.
+struct WaterfallTexture {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    group: wgpu::BindGroup,
+    size: (u32, u32),
+}
+
+/// The waterfall texture holds dB values (0.06 dB resolution at −100 dB).
+const WF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 
 /// What the display shows this frame.
 #[derive(Clone, Copy, Debug)]
@@ -75,6 +87,18 @@ pub struct DisplayRenderer {
     group1: wgpu::BindGroup,
     spectrum_pipeline: wgpu::RenderPipeline,
     waterfall_pipeline: wgpu::RenderPipeline,
+    wf_tex_pipeline: wgpu::RenderPipeline,
+    tex_layout: wgpu::BindGroupLayout,
+    wf_tex: Option<WaterfallTexture>,
+    /// The texture line holding the newest row.
+    ring_top: u32,
+    rows_pushed: u64,
+    rows_drawn: u64,
+    tex_key: u64,
+    tex_dirty: bool,
+    /// Waterfall lines drawn last frame (a full redraw draws every line).
+    pub last_wf_lines: u32,
+    pub full_redraws: u64,
     persist_pipeline: wgpu::ComputePipeline,
     depth: u32,
     row_bins: usize,
@@ -161,16 +185,33 @@ impl DisplayRenderer {
             bind_group_layouts: &[Some(&layout0)],
             immediate_size: 0,
         });
+        let tex_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("waterfall texture"),
+            entries: &[entry(
+                0,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                frag,
+            )],
+        });
+        let blit_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("waterfall blit"),
+            bind_group_layouts: &[Some(&layout0), None, Some(&tex_layout)],
+            immediate_size: 0,
+        });
         let compute_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("display compute"),
             // Only group 1: group 0 holds the persistence buffer read-only for drawing.
             bind_group_layouts: &[None, Some(&layout1)],
             immediate_size: 0,
         });
-        let pipeline = |entry: &str| {
+        let pipeline = |entry: &str, layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
-                layout: Some(&render_layout),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &module,
                     entry_point: Some("vs_full"),
@@ -190,8 +231,9 @@ impl DisplayRenderer {
                 cache: None,
             })
         };
-        let spectrum_pipeline = pipeline("fs_spectrum");
-        let waterfall_pipeline = pipeline("fs_waterfall");
+        let spectrum_pipeline = pipeline("fs_spectrum", &render_layout, format);
+        let waterfall_pipeline = pipeline("fs_waterfall_blit", &blit_layout, format);
+        let wf_tex_pipeline = pipeline("fs_waterfall_tex", &render_layout, WF_FORMAT);
         let persist_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("persistence"),
             layout: Some(&compute_layout),
@@ -218,6 +260,16 @@ impl DisplayRenderer {
             group1,
             spectrum_pipeline,
             waterfall_pipeline,
+            wf_tex_pipeline,
+            tex_layout,
+            wf_tex: None,
+            ring_top: 0,
+            rows_pushed: 0,
+            rows_drawn: 0,
+            tex_key: 0,
+            tex_dirty: true,
+            last_wf_lines: 0,
+            full_redraws: 0,
             persist_pipeline,
             depth,
             row_bins,
@@ -314,7 +366,7 @@ impl DisplayRenderer {
         self.depth as u64 * (self.row_bins.div_ceil(2) * 4) as u64
     }
 
-    pub fn set_colormap(&self, queue: &wgpu::Queue, lut: &[[f32; 4]; 1024]) {
+    pub fn set_colormap(&mut self, queue: &wgpu::Queue, lut: &[[f32; 4]; 1024]) {
         queue.write_buffer(&self.colormap, 0, bytemuck::cast_slice(lut));
     }
 
@@ -322,6 +374,7 @@ impl DisplayRenderer {
     pub fn clear_history(&mut self) {
         self.head = 0;
         self.filled = 0;
+        self.tex_dirty = true;
     }
 
     /// Adds a waterfall row: `bins` in dB from `start_hz`, `bin_hz` apart.
@@ -347,6 +400,7 @@ impl DisplayRenderer {
         queue.write_buffer(&self.meta, row * 16, bytemuck::cast_slice(&[hi, lo, bin_hz as f32, n as f32]));
         self.head = (self.head + 1) % self.depth;
         self.filled = (self.filled + 1).min(self.depth);
+        self.rows_pushed += 1;
     }
 
     /// The live and peak traces, one entry per spectrum column: (live dB, peak dB).
@@ -371,7 +425,14 @@ impl DisplayRenderer {
     }
 
     /// Updates the uniforms and runs the persistence step; call once per frame before `draw`.
-    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, p: &DisplayParams) {
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        p: &DisplayParams,
+        timer: Option<&crate::timer::GpuTimer>,
+    ) {
         let pw = p.spectrum_rect[2].max(1.0) as u32;
         let ph = p.spectrum_rect[3].max(1.0) as u32;
         if self.persist_size != (pw, ph) {
@@ -389,6 +450,64 @@ impl DisplayRenderer {
             encoder.clear_buffer(&self.persist, 0, None);
             self.persist_dirty = false;
         }
+        // The waterfall texture: one line per row, sized to the waterfall.
+        let tw = p.waterfall_rect[2].max(1.0) as u32;
+        let th = p.waterfall_rect[3].max(1.0) as u32;
+        if self.wf_tex.as_ref().is_none_or(|t| t.size != (tw, th)) {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("waterfall"),
+                size: wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: WF_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("waterfall texture"),
+                layout: &self.tex_layout,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }],
+            });
+            self.wf_tex = Some(WaterfallTexture { _texture: texture, view, group, size: (tw, th) });
+            self.tex_dirty = true;
+        }
+        // Anything that changes how every row looks means drawing them all again.
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            // Levels and colours are applied when the texture is shown: only the view and the
+            // history's shape matter here.
+            (p.view_start_hz.to_bits(), p.view_span_hz.to_bits(), self.depth, self.row_bins).hash(&mut h);
+            h.finish()
+        };
+        if key != self.tex_key {
+            self.tex_key = key;
+            self.tex_dirty = true;
+        }
+        let new_rows = self.rows_pushed - self.rows_drawn;
+        self.rows_drawn = self.rows_pushed;
+        // Line ranges to draw this frame.
+        let mut lines: Vec<(u32, u32)> = Vec::new();
+        if self.tex_dirty || new_rows >= th as u64 {
+            self.ring_top = 0;
+            lines.push((0, th));
+            self.tex_dirty = false;
+            self.full_redraws += 1;
+        } else if new_rows > 0 {
+            let k = new_rows as u32;
+            self.ring_top = (self.ring_top + th - k) % th;
+            let end = self.ring_top + k;
+            if end <= th {
+                lines.push((self.ring_top, k));
+            } else {
+                lines.push((self.ring_top, th - self.ring_top));
+                lines.push((0, end - th));
+            }
+        }
+        self.last_wf_lines = lines.iter().map(|l| l.1).sum();
+
         let hi = p.view_start_hz as f32;
         let lo = (p.view_start_hz - hi as f64) as f32;
         let decay = p.persistence_decay.clamp(0.0, 0.999);
@@ -407,8 +526,37 @@ impl DisplayRenderer {
             misc2: [if p.fill_on { 1.0 } else { 0.0 }, if p.peak_on { 1.0 } else { 0.0 }, p.glow, 1.0 - decay],
             persist: [pw, ph, 0, 0],
             misc3: [decay, 1.0, p.wf_gamma, 0.0],
+            wf2: [self.ring_top, th, 0, 0],
         };
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
+        let mut timed = false;
+        if !lines.is_empty()
+            && let Some(t) = &self.wf_tex
+        {
+            timed = true;
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("waterfall rows"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: timer.and_then(|t| t.render_writes(0)),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.wf_tex_pipeline);
+            pass.set_bind_group(0, &self.group0, &[]);
+            for (start, count) in lines {
+                pass.set_scissor_rect(0, start, tw, count);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        if !timed && let Some(t) = timer {
+            t.skip(encoder, 0);
+        }
         if p.persistence_on && self.pending_persist {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("persistence"), timestamp_writes: None });
             pass.set_pipeline(&self.persist_pipeline);
@@ -420,7 +568,7 @@ impl DisplayRenderer {
 
     /// Draws the spectrum and the waterfall into their rectangles.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, target_size: [u32; 2]) {
-        let draw = |pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline, r: [f32; 4]| {
+        let draw = |pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline, r: [f32; 4], tex: Option<&wgpu::BindGroup>| {
             let x = r[0].max(0.0);
             let y = r[1].max(0.0);
             let w = r[2].min(target_size[0] as f32 - x);
@@ -432,10 +580,15 @@ impl DisplayRenderer {
             pass.set_scissor_rect(x as u32, y as u32, w as u32, h as u32);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.group0, &[]);
+            if let Some(g) = tex {
+                pass.set_bind_group(2, g, &[]);
+            }
             pass.draw(0..3, 0..1);
         };
-        draw(pass, &self.spectrum_pipeline, self.uniforms.spec_rect);
-        draw(pass, &self.waterfall_pipeline, self.uniforms.wf_rect);
+        draw(pass, &self.spectrum_pipeline, self.uniforms.spec_rect, None);
+        if let Some(t) = &self.wf_tex {
+            draw(pass, &self.waterfall_pipeline, self.uniforms.wf_rect, Some(&t.group));
+        }
         pass.set_viewport(0.0, 0.0, target_size[0] as f32, target_size[1] as f32, 0.0, 1.0);
         pass.set_scissor_rect(0, 0, target_size[0], target_size[1]);
     }
