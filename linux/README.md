@@ -52,7 +52,8 @@ cd linux && cargo run --release
   - **Tuning and display:** mode and bandwidth, tuning step, FFT size (1K–256K), window, averaging,
     waterfall speed, floor and range (or automatic levels), and zoom.
 - **Theme:** follows the Omarchy theme and changes with it, including light themes.
-- **Performance:** F12 shows the GPU, frame time, sample and FFT rates, and anything dropped.
+- **Performance:** **I** (or the STATS label in the status strip) shows the GPU, frame time, sample
+  and FFT rates, and anything dropped.
 
 ## Using it
 
@@ -66,7 +67,8 @@ cd linux && cargo run --release
 | Double-click | whole span |
 | Knobs | drag up/down (Shift: fine), wheel, double-click to reset |
 | Frequency digits | wheel or drag a digit; click to type (`14.074`, `7074k`, `+5k`) |
-| Keys | Space run/stop · ←/→ step · ↑/↓ ten steps · PgUp/PgDn half a span · F frequency · M mode · [ ] bandwidth · Z/X/0 zoom · P peak · V persistence · A auto levels · F12 stats · ? help |
+| Keys | Space run/stop · ←/→ step · ↑/↓ ten steps · , and . half a span · F frequency · M mode · [ ] bandwidth · Z/X/0 zoom · P peak · V persistence · A auto levels · I stats · ? keys |
+| Status strip | click **STATS** or **KEYS** (no function keys needed on a MacBook) |
 
 Settings are saved in `~/.config/subfloor/native.toml`.
 

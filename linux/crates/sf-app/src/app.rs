@@ -162,7 +162,7 @@ impl App {
             let disp = Rect::from_min_max(pos2(screen.left() + 8.0, top.bottom() + 8.0), pos2(side.left() - 8.0, status.top() - 8.0));
             panel::top(ui, &mut skin, top, settings, radio, &mut changed);
             panel::side(ui, &mut skin, side, settings, radio, &mut changed, &mut colormap_changed);
-            panel::status(ui, &mut skin, status, settings, radio, &theme_name, fps);
+            panel::status(ui, &mut skin, status, settings, radio, &theme_name, fps, &mut show_help);
             out = Some(display::show(ui, &mut skin, disp, settings, radio, &mut changed));
             if settings.show_perf {
                 perf_overlay(ui, &skin, disp, &perf_lines);
@@ -334,11 +334,11 @@ fn keyboard(ctx: &egui::Context, s: &mut Settings, changed: &mut bool, help: &mu
             Key::ArrowLeft => display::tune(s, ((s.vfo_hz / step).round() - 1.0) * step),
             Key::ArrowUp => display::tune(s, ((s.vfo_hz / (step * 10.0)).round() + 1.0) * step * 10.0),
             Key::ArrowDown => display::tune(s, ((s.vfo_hz / (step * 10.0)).round() - 1.0) * step * 10.0),
-            Key::PageUp => {
+            Key::PageUp | Key::Period => {
                 s.center_hz += display::span(s) / 2.0;
                 display::tune(s, s.vfo_hz + display::span(s) / 2.0);
             }
-            Key::PageDown => {
+            Key::PageDown | Key::Comma => {
                 s.center_hz -= display::span(s) / 2.0;
                 display::tune(s, s.vfo_hz - display::span(s) / 2.0);
             }
@@ -363,7 +363,7 @@ fn keyboard(ctx: &egui::Context, s: &mut Settings, changed: &mut bool, help: &mu
                     d.insert_temp(Id::unique("vfd").with("edit"), String::new());
                 });
             }
-            Key::F12 => s.show_perf = !s.show_perf,
+            Key::F12 | Key::I => s.show_perf = !s.show_perf,
             Key::F1 | Key::Questionmark | Key::Slash => *help = !*help,
             Key::Escape => *help = false,
             _ => c = false,
@@ -389,13 +389,13 @@ fn help_overlay(ui: &egui::Ui, skin: &Skin, disp: Rect) {
         ("Space", "start / stop the radio"),
         ("← →", "tune by the step (Shift ×10)"),
         ("↑ ↓", "tune by ten steps"),
-        ("PgUp PgDn", "move half a span"),
+        (", .", "move half a span down / up (or PgDn PgUp)"),
         ("F", "type a frequency (14.074, 7074k, +5k)"),
         ("M", "next mode (Shift: previous)"),
         ("[ ]", "narrower / wider bandwidth"),
         ("Z X 0", "zoom in / out / whole span"),
         ("P V A", "peak hold / persistence / auto levels"),
-        ("F12", "performance figures"),
+        ("I", "performance figures (or click STATS below)"),
         ("Click", "tune;  wheel tunes, Ctrl+wheel zooms"),
         ("Drag", "pan;  passband edges set the bandwidth"),
         ("Knobs", "drag up/down (Shift fine), wheel, double-click resets"),

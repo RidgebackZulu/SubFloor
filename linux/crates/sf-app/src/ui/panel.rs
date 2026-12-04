@@ -591,7 +591,9 @@ fn short_map(label: &str) -> &str {
 
 // MARK: The status strip
 
-pub fn status(ui: &Ui, skin: &mut Skin, rect: Rect, s: &Settings, radio: &Radio, theme_name: &str, fps: f32) {
+/// The status strip. Its STATS and KEYS labels are buttons (a MacBook has no F12 or F1).
+#[allow(clippy::too_many_arguments)]
+pub fn status(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radio, theme_name: &str, fps: f32, help: &mut bool) {
     skin.push(
         Widget::new(Kind::Panel, skin.px(rect))
             .c1(rgba(super::super::theme::mix(skin.pal.face, [0.0; 3], 0.25), 1.0))
@@ -610,8 +612,38 @@ pub fn status(ui: &Ui, skin: &mut Skin, rect: Rect, s: &Settings, radio: &Radio,
         s.rows_per_sec.round()
     );
     p.text(pos2(rect.left() + 12.0, y), Align2::LEFT_CENTER, left, egui::FontId::monospace(10.0), c32(skin.dim()));
-    let right = format!("{theme_name}  ·  {fps:.0} fps  ·  F12 stats  ·  ? keys");
-    p.text(pos2(rect.right() - 12.0, y), Align2::RIGHT_CENTER, right, egui::FontId::monospace(10.0), c32(skin.dim()));
+    // Clickable labels, right to left: KEYS, STATS.
+    let mut x = rect.right() - 10.0;
+    for (i, (label, on)) in [("? KEYS", *help), ("I STATS", s.show_perf)].into_iter().enumerate() {
+        let font = egui::FontId::monospace(10.0);
+        let w = p.layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE).size().x + 14.0;
+        let r = Rect::from_min_size(pos2(x - w, rect.top() + 3.0), vec2(w, rect.height() - 6.0));
+        let resp = ui.interact(r, Id::unique(("status", i)), Sense::click());
+        let col = if on {
+            skin.pal.accent
+        } else if resp.hovered() {
+            skin.face_text()
+        } else {
+            skin.dim()
+        };
+        if resp.hovered() || on {
+            p.rect_stroke(r, 4.0, egui::Stroke::new(1.0, c32a(col, 0.6)), egui::StrokeKind::Inside);
+        }
+        p.text(r.center(), Align2::CENTER_CENTER, label, font, c32(col));
+        if resp.clicked() {
+            if i == 0 {
+                *help = !*help;
+            } else {
+                s.show_perf = !s.show_perf;
+            }
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        x -= w + 6.0;
+    }
+    let right = format!("{theme_name}  ·  {fps:.0} fps");
+    p.text(pos2(x - 6.0, y), Align2::RIGHT_CENTER, right, egui::FontId::monospace(10.0), c32(skin.dim()));
     if st.dropped_samples > 0 {
         p.text(
             rect.center(),
