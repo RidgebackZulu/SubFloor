@@ -7,9 +7,8 @@
 //! pieces at the sound card's pace. A jitter buffer between them absorbs the bursts and the drift
 //! between the radio's clock and the sound card's.
 //!
-//! The server's own buffer is capped (MAX_SERVER_MS) and its latency watched: if audio ever piles
-//! up there (a server that takes writes before it starts playing), the backlog is dropped, so what
-//! you hear stays live. Connecting, the first sound and any such correction are logged to stderr.
+//! The server's own buffer is capped (MAX_SERVER_MS) and its latency watched: more than two seconds
+//! there is a backlog, and is dropped, so what you hear stays live. Connecting, the first sound and any such correction are logged to stderr.
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -27,10 +26,9 @@ const OVERFULL: usize = 14_400;
 const TRIM_TO: usize = 3_840;
 /// The most audio the server may hold for us, ms.
 const MAX_SERVER_MS: usize = 250;
-/// Server latency this far above the lowest seen on the connection (twice running) means a
-/// backlog, and it is flushed. A device's own steady latency is never flushed.
-const BACKLOG_MS: f32 = 400.0;
-/// Server latency above this is a backlog whatever the device.
+/// Server latency above this (twice running) is a backlog, and it is flushed. Our share is capped
+/// at MAX_SERVER_MS, so anything less is the output device's own (which climbs for a few seconds
+/// while it starts, on a MacBook's T2 speakers): flushing that would only cut the audio.
 const BACKLOG_CAP_MS: f32 = 2_000.0;
 /// No write taken for this long: the server's output is not running.
 const STALL_MS: u64 = 2_000;
@@ -306,9 +304,8 @@ fn run(s: Arc<Shared>) {
         let mut primed = false;
         let mut checked = std::time::Instant::now();
         let mut high = 0;
-        // The lowest latency seen on this connection: the device's own, plus our share.
-        let mut floor = f32::INFINITY;
         let mut logged_ms = f32::NAN;
+        let mut logged_at = std::time::Instant::now();
         s.last_write_ms.store(s.now_ms(), Ordering::Relaxed);
         while !s.quit.load(Ordering::Relaxed) {
             {
@@ -361,17 +358,17 @@ fn run(s: Arc<Shared>) {
                 if us != u64::MAX {
                     let ms = us as f32 / 1000.0;
                     s.server_ms.store(ms.to_bits(), Ordering::Relaxed);
-                    if logged_ms.is_nan() || (ms - logged_ms).abs() >= 150.0 {
+                    // Logged when it moves a lot, at most every 5 s.
+                    if logged_ms.is_nan() || ((ms - logged_ms).abs() >= 200.0 && logged_at.elapsed() >= Duration::from_secs(5)) {
                         log(start, &format!("the server's latency is {ms:.0} ms"));
                         logged_ms = ms;
+                        logged_at = std::time::Instant::now();
                     }
-                    let backlog = ms > floor + BACKLOG_MS || ms > BACKLOG_CAP_MS;
-                    floor = floor.min(ms);
-                    high = if backlog { high + 1 } else { 0 };
+                    high = if ms > BACKLOG_CAP_MS { high + 1 } else { 0 };
                     if high >= 2
                         && let Some(flush) = pulse.flush
                     {
-                        log(start, &format!("the server held {ms:.0} ms of audio (usually {floor:.0}): dropping the backlog"));
+                        log(start, &format!("the server held {ms:.0} ms of audio: dropping the backlog"));
                         let mut ferr: c_int = 0;
                         unsafe { flush(handle, &mut ferr) };
                         high = 0;
