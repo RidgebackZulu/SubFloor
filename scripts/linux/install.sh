@@ -72,8 +72,9 @@ swift_ok() {
 
 if (( install_deps )); then
     if command -v pacman >/dev/null 2>&1; then
-        say "Installing packages with pacman (flac, ffmpeg, libpulse)"
-        sudo pacman -S --needed --noconfirm flac ffmpeg libpulse
+        say "Installing packages with pacman (flac, ffmpeg, libpulse, libusb)"
+        # libusb: the SDRplay API service needs it.
+        sudo pacman -S --needed --noconfirm flac ffmpeg libpulse libusb
         if ! swift_ok; then
             if pacman -Si swift-language >/dev/null 2>&1; then
                 say "Installing Swift (swift-language)"
@@ -98,8 +99,17 @@ if (( with_sdrplay )) && [[ ! -f "$header" ]]; then
     trap 'rm -rf "$tmp"' EXIT
     curl -fL --proto '=https' -o "$tmp/sdrplay_api.run" "$SDRPLAY_API_URL" \
         || die "Could not download $SDRPLAY_API_URL; get the Linux API from sdrplay.com/api and run it, then run this again."
+    # SDRplay's installer asks dpkg (Debian's) for the architecture name and gives up without it.
+    # Arch has no dpkg, so give it one that answers just that question.
+    mkdir -p "$tmp/bin"
+    if ! command -v dpkg >/dev/null 2>&1; then
+        case "$(uname -m)" in x86_64) deb_arch=amd64 ;; aarch64) deb_arch=arm64 ;; esac
+        printf '#!/bin/sh\n[ "$1" = --print-architecture ] && { echo %s; exit 0; }\nexit 1\n' "$deb_arch" > "$tmp/bin/dpkg"
+        chmod +x "$tmp/bin/dpkg"
+    fi
     say "Running SDRplay's installer (read and accept its licence; it asks for sudo)"
-    (cd "$tmp" && sh ./sdrplay_api.run)
+    (cd "$tmp" && PATH="$PATH:$tmp/bin" sh ./sdrplay_api.run) || true
+    [[ -f "$header" ]] || die "SDRplay's API was not installed (see its messages above). Run this again to retry, or leave out --with-sdrplay to install SubFloor without RSP support."
 fi
 if [[ -f "$header" ]]; then
     if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files sdrplay.service >/dev/null 2>&1; then
