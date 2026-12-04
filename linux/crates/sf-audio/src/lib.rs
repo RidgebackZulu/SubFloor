@@ -266,10 +266,12 @@ fn run(s: Arc<Shared>) {
     let app = CString::new("SubFloor").unwrap();
     let stream = CString::new("Receiver").unwrap();
     let spec = SampleSpec { format: PA_SAMPLE_FLOAT32LE, rate: RATE, channels: 1 };
-    // 40 ms in the server: low enough to feel immediate when tuning (SUBFLOOR_AUDIO_MS changes it,
-    // for output devices that want longer periods). The server may hold no more than MAX_SERVER_MS
-    // (or three buffers): an unbounded buffer could fill with silence before playback starts.
-    let buffer_ms = std::env::var("SUBFLOOR_AUDIO_MS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(40).clamp(10, 1000);
+    // 100 ms in the server: still immediate enough when tuning, and long enough for output devices
+    // with long periods. A MacBook's T2 speakers were attached to a 40 ms stream only after 14 s to
+    // 5 minutes, and to a 100 ms one at once. SUBFLOOR_AUDIO_MS changes it. The server may hold no
+    // more than MAX_SERVER_MS (or three buffers): an unbounded buffer could fill with silence
+    // before playback starts.
+    let buffer_ms = std::env::var("SUBFLOOR_AUDIO_MS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(100).clamp(10, 1000);
     let bytes_per_ms = RATE as usize * 4 / 1000;
     let attr = BufferAttr {
         maxlength: (bytes_per_ms * MAX_SERVER_MS.max(buffer_ms * 3)) as u32,

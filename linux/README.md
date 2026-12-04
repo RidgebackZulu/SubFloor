@@ -172,8 +172,8 @@ Settings are saved in `~/.config/subfloor/native.toml`.
 - `SUBFLOOR_THEME_DIR` points to a theme folder other than Omarchy's current one.
 - `SUBFLOOR_MUTE=1` runs without audio.
 - `SUBFLOOR_AUDIO_WAV=file.wav` also writes the audio to a file.
-- `SUBFLOOR_AUDIO_MS=100` asks the sound server for a longer buffer than the 40 ms default, for
-  output devices that need longer periods.
+- `SUBFLOOR_AUDIO_MS` sets the sound server buffer (default 100 ms). Lower is snappier when tuning.
+  Some output devices, a MacBook's T2 speakers among them, only start with 100 ms or more.
 
 ## Development
 
