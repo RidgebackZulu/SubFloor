@@ -252,7 +252,6 @@ impl ApplicationHandler for Handler {
             _ => {}
         }
     }
-
 }
 
 fn start(el: &ActiveEventLoop, settings: Settings) -> Result<Running, String> {
