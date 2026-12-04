@@ -9,8 +9,32 @@ pub struct HwMonitor {
     gpu_hwmon: Option<PathBuf>,
     cpu_hwmon: Option<PathBuf>,
     fans: Vec<PathBuf>,
+    /// The package throttle count when SubFloor started.
+    throttle_start: Option<u64>,
     last: Option<Instant>,
     pub line: String,
+}
+
+const THROTTLE: &str = "/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_count";
+
+/// A directory named `name` under `root`, at most `depth` levels down (no symlinks followed).
+fn find_dir(root: &Path, name: &str, depth: usize) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut subdirs = Vec::new();
+    for e in entries.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        if !ft.is_dir() {
+            continue;
+        }
+        if e.file_name().to_string_lossy() == name {
+            return Some(e.path());
+        }
+        subdirs.push(e.path());
+    }
+    if depth == 0 {
+        return None;
+    }
+    subdirs.into_iter().find_map(|d| find_dir(&d, name, depth - 1))
 }
 
 fn read(p: &Path) -> Option<String> {
@@ -52,7 +76,17 @@ impl HwMonitor {
                 }
             }
         }
-        Self { gpu, gpu_hwmon, cpu_hwmon, fans, last: None, line: String::new() }
+        // On T2 Macs the fans are read through the Apple SMC (ACPI device APP0001), not hwmon.
+        if let Some(smc) = find_dir(Path::new("/sys/devices/pci0000:00"), "APP0001:00", 4) {
+            for i in 1..=4 {
+                let f = smc.join(format!("fan{i}_input"));
+                if f.exists() {
+                    fans.insert(0, f);
+                }
+            }
+        }
+        let throttle_start = read(Path::new(THROTTLE)).and_then(|n| n.parse().ok());
+        Self { gpu, gpu_hwmon, cpu_hwmon, fans, throttle_start, last: None, line: String::new() }
     }
 
     /// Reads the sensors at most once a second.
@@ -100,15 +134,19 @@ impl HwMonitor {
         if !mhz.is_empty() {
             cpu.push(format!("{:.0} MHz", mhz.iter().sum::<f64>() / mhz.len() as f64 / 1000.0));
         }
-        if let Some(n) = read(Path::new("/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_count")) {
-            cpu.push(format!("throttled {n}×"));
+        if let (Some(start), Some(now)) = (self.throttle_start, read(Path::new(THROTTLE)).and_then(|n| n.parse::<u64>().ok())) {
+            cpu.push(format!("throttled {}× since start", now.saturating_sub(start)));
         }
         if !cpu.is_empty() {
             parts.push(format!("CPU {}", cpu.join(" ")));
         }
-        let rpm: Vec<String> = self.fans.iter().filter_map(|f| read(f)).map(|r| format!("{r} rpm")).collect();
-        if !rpm.is_empty() {
-            parts.push(format!("fans {}", rpm.join(" / ")));
+        let rpm: Vec<u64> = self.fans.iter().filter_map(|f| read(f)).filter_map(|r| r.parse().ok()).collect();
+        // A fan sensor that reads 0 next to one that spins is a different (unused) sensor.
+        let spinning: Vec<String> = rpm.iter().filter(|&&r| r > 0).map(|r| format!("{r} rpm")).collect();
+        if !spinning.is_empty() {
+            parts.push(format!("fans {}", spinning.join(" / ")));
+        } else if !rpm.is_empty() {
+            parts.push("fans: no reading".into());
         }
         self.line = if parts.is_empty() { "no sensors readable".into() } else { parts.join("   ") };
     }
