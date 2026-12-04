@@ -15,6 +15,10 @@ use std::time::Instant;
 
 pub struct Radio {
     demo: Arc<DemoControl>,
+    /// An IQ recording playing as the source.
+    pub playback: Option<crate::playback::IqPlayback>,
+    /// An audio recording playing through the speakers.
+    pub player: Option<crate::playback::AudioPlayback>,
     pub listener: Listener,
     iq_tx: SyncSender<IqBlock>,
     rsp: Option<Rsp>,
@@ -67,11 +71,14 @@ impl Radio {
         let (frame_tx, frame_rx) = sync_channel::<SpectrumFrame>(512);
         // The analyzer hands each block of the active source to the receiver.
         let (rx_tx, rx_rx) = sync_channel::<IqBlock>(32);
-        let play = std::env::var("SUBFLOOR_MUTE").is_err() && !headless;
+        // Headless runs are silent, unless a test asks for sound (SUBFLOOR_HEADLESS_AUDIO).
+        let play = std::env::var("SUBFLOOR_MUTE").is_err() && (!headless || std::env::var("SUBFLOOR_HEADLESS_AUDIO").is_ok());
         let listener = Listener::spawn(ListenConfig::from(settings), rx_rx, play);
         let threads = vec![demo::spawn(demo.clone(), iq_tx.clone()), analyzer::spawn(analyzer.clone(), iq_rx, frame_tx, Some(rx_tx))];
         let mut radio = Self {
             demo,
+            playback: None,
+            player: None,
             listener,
             iq_tx,
             rsp: None,
@@ -107,7 +114,14 @@ impl Radio {
         self.demo.if_bandwidth_hz.set((s.if_bandwidth_khz as f64 * 1e3).min(rate));
         self.demo.gain_db.set(self.gain_db(s));
         self.analyzer.set(analyzer_config(s));
-        self.listener.set(ListenConfig::from(s));
+        let mut lc = ListenConfig::from(s);
+        lc.hw = format!("SDRplay {}", self.model().name());
+        self.listener.set(lc);
+        // While a file plays, the radio is left as it was.
+        if self.playback.is_some() {
+            self.demo.running.store(false, Ordering::Relaxed);
+            return;
+        }
         match s.source {
             Source::Rsp => {
                 let config = rsp_config(s);
@@ -151,6 +165,34 @@ impl Radio {
         self.rsp_pending = None;
     }
 
+    /// Plays an IQ recording as the source. The radio's own source pauses (the RSP stays open).
+    pub fn start_playback(&mut self, path: &std::path::Path, fallback_center_hz: f64) -> Result<(), String> {
+        let info = sf_record::reader::open_iq(path)?;
+        self.playback = None;
+        self.playback = Some(crate::playback::IqPlayback::start(info, fallback_center_hz, self.iq_tx.clone())?);
+        self.demo.running.store(false, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Back to the radio.
+    pub fn stop_playback(&mut self, s: &Settings) {
+        self.playback = None;
+        self.demo.running.store(s.running && !self.rsp_streaming(), Ordering::Relaxed);
+    }
+
+    /// Plays an audio recording; the radio's audio is held meanwhile.
+    pub fn play_audio(&mut self, path: &std::path::Path) -> Result<(), String> {
+        self.player = None;
+        self.player = Some(crate::playback::AudioPlayback::start(path, self.listener.audio())?);
+        self.listener.hold.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub fn stop_audio(&mut self) {
+        self.player = None;
+        self.listener.hold.store(false, Ordering::Relaxed);
+    }
+
     /// The RSP is open and its IQ is what the display shows.
     pub fn rsp_streaming(&self) -> bool {
         self.rsp_status.as_ref().is_some_and(|st| st.state == RspState::Streaming)
@@ -184,9 +226,13 @@ impl Radio {
         }
         // Analyse only the source that is on.
         let active = match &self.rsp_status {
+            _ if self.playback.is_some() => crate::playback::FILE_STREAM,
             Some(st) if st.state == RspState::Streaming => st.stream,
             _ => 0,
         };
+        if self.player.as_ref().is_some_and(|p| p.transport.ended.load(Ordering::Relaxed)) {
+            self.stop_audio();
+        }
         self.analyzer.active_stream.store(active, Ordering::Relaxed);
         if let Some(st) = &self.rsp_status
             && st.overload

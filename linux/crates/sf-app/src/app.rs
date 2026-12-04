@@ -64,6 +64,35 @@ pub struct App {
     /// When each waterfall row arrived (Unix seconds), the newest last.
     row_times: std::collections::VecDeque<f64>,
     show_list: bool,
+    show_files: bool,
+    /// The radio's tuning while a file plays as the source (restored afterwards, and what is saved).
+    stash: Option<Tuning>,
+    /// Why a recording could not be played.
+    pub notice: Option<String>,
+}
+
+/// The parts of the settings an IQ file takes over while it plays.
+#[derive(Clone, Debug)]
+struct Tuning {
+    center_hz: f64,
+    sample_rate: f64,
+    decimation: u32,
+    vfo_hz: f64,
+    view: Option<(f64, f64)>,
+}
+
+impl Tuning {
+    fn of(s: &Settings) -> Self {
+        Self { center_hz: s.center_hz, sample_rate: s.sample_rate, decimation: s.decimation, vfo_hz: s.vfo_hz, view: s.view }
+    }
+
+    fn restore(&self, s: &mut Settings) {
+        s.center_hz = self.center_hz;
+        s.sample_rate = self.sample_rate;
+        s.decimation = self.decimation;
+        s.vfo_hz = self.vfo_hz;
+        s.view = self.view;
+    }
 }
 
 /// One frame laid out and ready to draw.
@@ -123,6 +152,9 @@ impl App {
             bookmarks: crate::bookmarks::Bookmarks::load(),
             row_times: std::collections::VecDeque::new(),
             show_list: false,
+            show_files: false,
+            stash: None,
+            notice: None,
         };
         if let Some(e) = &app.plan.error {
             eprintln!("subfloor: the band plan was not read, so the built-in one is used: {e}");
@@ -200,16 +232,21 @@ impl App {
         let fps = self.fps;
         let mut show_help = self.show_help;
         let mut show_list = self.show_list;
+        let mut show_files = self.show_files;
+        let mut actions: Vec<ui::recordings::Action> = Vec::new();
+        let notice = self.notice.clone();
         let plan = &self.plan;
         let bookmarks = &mut self.bookmarks;
         let row_times = &self.row_times;
         let full = self.ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
             let mut add_bookmark = false;
-            keyboard(&ctx, settings, &mut changed, &mut show_help, &mut show_list, &mut add_bookmark);
+            let mut panels = Panels { help: &mut show_help, list: &mut show_list, files: &mut show_files };
+            keyboard(&ctx, settings, radio, &mut changed, &mut panels, &mut add_bookmark);
             if add_bookmark {
                 ui::bookmarks::add_here(&ctx, settings, bookmarks, plan);
                 show_list = true;
+                show_files = false;
             }
             let screen = ui.max_rect();
             let top = Rect::from_min_size(screen.min, vec2(screen.width(), panel::TOP_H));
@@ -222,11 +259,27 @@ impl App {
             panel::side(ui, &mut skin, side, settings, radio, &mut changed, &mut colormap_changed);
             panel::status(ui, &mut skin, status, settings, radio, &theme_name, fps, &mut show_help);
             let list_rect = ui::bookmarks::rect(disp);
-            let mut ov =
-                display::Overlays { plan, bookmarks, row_times, covered: show_list.then_some(list_rect), list_open: &mut show_list };
+            let transport_rect = ui::recordings::transport_rect(disp);
+            let mut covered = Vec::new();
+            if show_list || show_files {
+                covered.push(list_rect);
+            }
+            if radio.playback.is_some() {
+                covered.push(transport_rect);
+            }
+            let mut ov = display::Overlays { plan, bookmarks, row_times, covered, list_open: &mut show_list, files_open: &mut show_files };
             out = Some(display::show(ui, &mut skin, disp, settings, radio, &mut ov, &mut changed));
+            if radio.playback.is_some() {
+                ui::recordings::transport(ui, &skin, transport_rect, radio, &mut actions);
+            }
             if show_list {
                 ui::bookmarks::panel(ui, &skin, list_rect, settings, bookmarks, plan, &mut show_list, &mut changed);
+            } else if show_files {
+                ui::recordings::panel(ui, &skin, list_rect, settings, radio, &mut show_files, &mut actions, &mut changed);
+                if let Some(n) = &notice {
+                    let r = Rect::from_min_size(pos2(list_rect.left(), list_rect.bottom() + 4.0), vec2(list_rect.width(), 18.0));
+                    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, n, egui::FontId::proportional(11.0), c32(skin.pal.yellow));
+                }
             }
             if settings.show_perf {
                 perf_overlay(ui, &skin, disp, &perf_lines);
@@ -237,7 +290,21 @@ impl App {
         });
         self.show_help = show_help;
         self.show_list = show_list;
+        self.show_files = show_files;
         let out = out.expect("display laid out");
+        for a in actions {
+            self.act(a);
+            changed = true;
+        }
+        // While a file plays, the tuning is the file's: the centre and the rate cannot move.
+        if let Some(p) = &self.radio.playback {
+            let s = &mut self.settings;
+            s.center_hz = p.center_hz;
+            s.sample_rate = p.info.rate;
+            s.decimation = 1;
+            let half = p.info.rate / 2.0;
+            s.vfo_hz = s.vfo_hz.clamp(p.center_hz - half, p.center_hz + half);
+        }
 
         // Push changes to the radio and the analyzer.
         if changed {
@@ -261,7 +328,12 @@ impl App {
             && t.elapsed() > Duration::from_secs(2)
             && self.autosave
         {
-            self.settings.save();
+            // While a file plays, the radio's own tuning is what is kept.
+            let mut keep = self.settings.clone();
+            if let Some(t) = &self.stash {
+                t.restore(&mut keep);
+            }
+            keep.save();
             self.dirty_since = None;
         }
 
@@ -314,6 +386,46 @@ impl App {
         self.pending_paint = Some(Paint { primitives, textures, screen: ScreenDescriptor { size_in_pixels: size, pixels_per_point: ppp } });
         self.cpu_ms += (t0.elapsed().as_secs_f32() * 1000.0 - self.cpu_ms) * 0.1;
         full.platform_output
+    }
+
+    /// Carries out a request from the recordings browser or the transport.
+    fn act(&mut self, a: ui::recordings::Action) {
+        use ui::recordings::Action;
+        self.notice = None;
+        match a {
+            Action::PlayIq(path) => {
+                let before = self.stash.clone().unwrap_or_else(|| Tuning::of(&self.settings));
+                match self.radio.start_playback(&path, self.settings.center_hz) {
+                    Ok(()) => {
+                        self.stash = Some(before);
+                        if let Some(p) = &self.radio.playback {
+                            let s = &mut self.settings;
+                            let inside = (s.vfo_hz - p.center_hz).abs() < p.info.rate / 2.0;
+                            s.center_hz = p.center_hz;
+                            s.sample_rate = p.info.rate;
+                            s.decimation = 1;
+                            s.view = None;
+                            if !inside {
+                                s.vfo_hz = p.center_hz;
+                            }
+                        }
+                    }
+                    Err(e) => self.notice = Some(format!("{}: {e}", path.display())),
+                }
+            }
+            Action::StopIq => {
+                self.radio.stop_playback(&self.settings);
+                if let Some(t) = self.stash.take() {
+                    t.restore(&mut self.settings);
+                }
+            }
+            Action::PlayAudio(path) => {
+                if let Err(e) = self.radio.play_audio(&path) {
+                    self.notice = Some(format!("{}: {e}", path.display()));
+                }
+            }
+            Action::StopAudio => self.radio.stop_audio(),
+        }
     }
 
     /// Draws the frame laid out by `frame` into `target`.
@@ -406,25 +518,37 @@ impl App {
     }
 }
 
+/// The panels the keyboard opens and closes.
+struct Panels<'a> {
+    help: &'a mut bool,
+    list: &'a mut bool,
+    files: &'a mut bool,
+}
+
 /// Keys that work anywhere except while typing.
-fn keyboard(ctx: &egui::Context, s: &mut Settings, changed: &mut bool, help: &mut bool, list: &mut bool, add_bookmark: &mut bool) {
+fn keyboard(
+    ctx: &egui::Context,
+    s: &mut Settings,
+    radio: &crate::radio::Radio,
+    changed: &mut bool,
+    panels: &mut Panels,
+    add_bookmark: &mut bool,
+) {
     if ctx.egui_wants_keyboard_input() {
         return;
     }
-    let (shift, pressed): (bool, Vec<Key>) = ctx.input(|i| {
-        (
-            i.modifiers.shift,
-            i.events
-                .iter()
-                .filter_map(|e| match e {
-                    egui::Event::Key { key, pressed: true, .. } => Some(*key),
-                    _ => None,
-                })
-                .collect(),
-        )
+    let held_shift = ctx.input(|i| i.modifiers.shift);
+    let pressed: Vec<(Key, bool)> = ctx.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, modifiers.shift || held_shift)),
+                _ => None,
+            })
+            .collect()
     });
-    let step = s.step_hz.max(1.0) * if shift { 10.0 } else { 1.0 };
-    for key in pressed {
+    for (key, shift) in pressed {
+        let step = s.step_hz.max(1.0) * if shift { 10.0 } else { 1.0 };
         let mut c = true;
         match key {
             Key::Space => s.running = !s.running,
@@ -467,14 +591,24 @@ fn keyboard(ctx: &egui::Context, s: &mut Settings, changed: &mut bool, help: &mu
                 });
             }
             Key::F12 | Key::I => s.show_perf = !s.show_perf,
-            Key::F1 | Key::Questionmark | Key::Slash => *help = !*help,
+            Key::F1 | Key::Questionmark | Key::Slash => *panels.help = !*panels.help,
             Key::B => *add_bookmark = true,
-            Key::K => *list = !*list,
+            Key::K => {
+                *panels.list = !*panels.list;
+                *panels.files = false;
+            }
+            Key::O => {
+                *panels.files = !*panels.files;
+                *panels.list = false;
+            }
+            Key::R if shift => panel::toggle_iq_recording(radio),
+            Key::R => panel::toggle_audio_recording(radio),
             Key::L => s.show_bands = !s.show_bands,
             Key::T => s.show_times = !s.show_times,
             Key::Escape => {
-                *help = false;
-                *list = false;
+                *panels.help = false;
+                *panels.list = false;
+                *panels.files = false;
             }
             _ => c = false,
         }
@@ -508,6 +642,7 @@ fn help_overlay(ui: &egui::Ui, skin: &Skin, disp: Rect) {
         ("Z X 0", "zoom in / out / whole span"),
         ("P V A", "peak hold / persistence / auto levels"),
         ("B K", "bookmark the VFO / the bookmarks list"),
+        ("R ⇧R O", "record audio / record IQ / recordings"),
         ("L T", "band plan / UTC time marks"),
         ("I", "performance figures (or click STATS below)"),
         ("Click", "tune;  wheel tunes, Ctrl+wheel zooms"),

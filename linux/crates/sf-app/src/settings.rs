@@ -1,6 +1,7 @@
 //! What SubFloor remembers between runs: ~/.config/subfloor/native.toml.
 
 use serde::{Deserialize, Serialize};
+use sf_record::{AutoTiming, FileFormat, SampleFormat};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +193,20 @@ pub struct Settings {
     pub show_times: bool,
     /// "auto" (10-bit when the desktop shows 10 bits), "8" or "10".
     pub color_depth: String,
+    // Recording.
+    /// Where recordings go (None: ~/Music/SubFloor).
+    pub rec_folder: Option<String>,
+    pub rec_audio_format: FileFormat,
+    pub rec_audio_sample: SampleFormat,
+    pub rec_iq_format: FileFormat,
+    pub rec_iq_sample: SampleFormat,
+    /// How far back a recording reaches when started, seconds (5–120).
+    pub rec_pre_roll_s: f64,
+    /// The most memory IQ pre-roll may take, MB.
+    pub rec_iq_memory_mb: u64,
+    /// Record audio whenever the squelch opens.
+    pub auto_record: bool,
+    pub auto_timing: AutoTiming,
 }
 
 impl Default for Settings {
@@ -253,11 +268,29 @@ impl Default for Settings {
             show_bookmarks: true,
             show_times: true,
             color_depth: "auto".into(),
+            rec_folder: None,
+            rec_audio_format: FileFormat::Flac,
+            rec_audio_sample: SampleFormat::Int24,
+            rec_iq_format: FileFormat::Wav,
+            rec_iq_sample: SampleFormat::Int16,
+            rec_pre_roll_s: 30.0,
+            rec_iq_memory_mb: 1024,
+            auto_record: false,
+            auto_timing: AutoTiming::default(),
         }
     }
 }
 
 impl Settings {
+    /// The recordings folder.
+    pub fn rec_folder(&self) -> std::path::PathBuf {
+        self.rec_folder
+            .as_deref()
+            .filter(|f| !f.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(sf_record::names::default_folder)
+    }
+
     /// The band plan's region: the chosen one, else the time zone's.
     pub fn region(&self) -> u8 {
         if (1..=3).contains(&self.band_region) { self.band_region } else { crate::bandplan::region_from_timezone() }

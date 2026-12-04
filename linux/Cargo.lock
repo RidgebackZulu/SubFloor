@@ -305,6 +305,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
+name = "claxon"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4bfbf56724aa9eca8afa4fcfadeb479e722935bb2a0900c2d37e0cc477af0688"
+
+[[package]]
 name = "clipboard-win"
 version = "5.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2263,6 +2269,7 @@ dependencies = [
  "sf-audio",
  "sf-dsp",
  "sf-gfx",
+ "sf-record",
  "sf-sdrplay",
  "toml",
 ]
@@ -2289,6 +2296,15 @@ dependencies = [
  "egui-wgpu",
  "half",
  "pollster",
+]
+
+[[package]]
+name = "sf-record"
+version = "0.1.0"
+dependencies = [
+ "claxon",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

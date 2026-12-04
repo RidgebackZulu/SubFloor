@@ -110,6 +110,9 @@ pub fn top(ui: &mut Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &R
 /// The source lamp: what is feeding the display, and how the RSP is doing.
 fn source_state(skin: &Skin, s: &Settings, radio: &Radio) -> (String, [f32; 3], f32) {
     let on = if s.running { 1.0 } else { 0.25 };
+    if radio.playback.is_some() {
+        return ("PLAYING A FILE".into(), skin.pal.yellow, on);
+    }
     match (&s.source, &radio.rsp_status) {
         (Source::Demo, _) => ("DEMO BAND".into(), skin.pal.yellow, on),
         (Source::Rsp, Some(st)) => match &st.state {
@@ -654,8 +657,10 @@ pub fn receiver(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &
     let h = rect.height() - 24.0;
     let cell_h = h - 8.0;
     let mut x = rect.left() + 18.0;
-    let gap = 12.0;
-    let knob_w = 92.0;
+    // Roomy when the window allows, compact otherwise (the RECORD group must fit at 1400 points).
+    let roomy = rect.width() >= 1100.0;
+    let gap = if roomy { 12.0 } else { 8.0 };
+    let knob_w = if roomy { 92.0 } else { 80.0 };
     let col_w = 72.0;
     // A group: an engraved frame with its title, `w` wide.
     let group = |ui: &Ui, skin: &mut Skin, x: &mut f32, w: f32, title: &str| -> Rect {
@@ -806,6 +811,47 @@ pub fn receiver(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &
             *changed = true;
         }
     }
+
+    // Record: audio, IQ and auto (on the squelch).
+    let g = group(ui, skin, &mut x, col_w + 6.0, "RECORD");
+    let audio = radio.listener.audio_rec.status();
+    let iq = radio.listener.iq_rec.status();
+    let manual_audio = audio.recording && !audio.auto;
+    if button(ui, skin, Id::unique("rec-audio"), column(g, 2.0, 0, 3), "● REC", manual_audio, ButtonStyle::Led)
+        .on_hover_text("record the audio, from the pre-roll back (R)")
+        .clicked()
+    {
+        toggle_audio_recording(radio);
+    }
+    if button(ui, skin, Id::unique("rec-iq"), column(g, 2.0, 1, 3), "IQ REC", iq.recording, ButtonStyle::Led)
+        .on_hover_text("record the IQ, from the pre-roll back (Shift+R)")
+        .clicked()
+    {
+        toggle_iq_recording(radio);
+    }
+    let auto_tip =
+        if s.squelch_on { "record whenever the squelch opens" } else { "record whenever the squelch opens (turns the squelch on)" };
+    if button(ui, skin, Id::unique("rec-auto"), column(g, 2.0, 2, 3), "AUTO", s.auto_record, ButtonStyle::Led)
+        .on_hover_text(auto_tip)
+        .clicked()
+    {
+        s.auto_record = !s.auto_record;
+        if s.auto_record {
+            s.squelch_on = true;
+        }
+        *changed = true;
+    }
+}
+
+/// Starts or stops a manual audio recording.
+pub fn toggle_audio_recording(radio: &Radio) {
+    let r = &radio.listener.audio_rec;
+    if r.status().recording { r.stop() } else { r.start() }
+}
+
+pub fn toggle_iq_recording(radio: &Radio) {
+    let r = &radio.listener.iq_rec;
+    if r.status().recording { r.stop() } else { r.start() }
 }
 
 // MARK: The status strip
@@ -823,6 +869,10 @@ pub fn status(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Ra
     let y = rect.center().y;
     let st = radio.stats;
     let source = match (&s.source, radio.rsp_status.as_ref()) {
+        _ if radio.playback.is_some() => {
+            let p = radio.playback.as_ref().expect("playing");
+            format!("FILE {:.2} MS/s", p.info.rate / 1e6)
+        }
         (Source::Rsp, Some(st)) if radio.rsp_streaming() => {
             st.info.as_ref().map(|i| format!("{} {}", i.model.name(), i.serial)).unwrap_or_else(|| "RSP".into())
         }

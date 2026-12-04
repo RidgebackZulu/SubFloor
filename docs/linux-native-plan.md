@@ -25,7 +25,14 @@ practice. The Mac app is not affected.
   - An eased zoom.
   - A 10-bit swapchain when Hyprland shows 10 bits, with dithering at the depth in use.
   - Waterfall history was already stored at full FFT resolution, so zooming into it is lossless.
-- **Next is M4:** recording (audio and IQ, pre-roll, SigMF, playback).
+- **M4 is built:**
+  - Audio and IQ recording from a pre-roll (5–120 s) and auto-record on the squelch, ported from
+    the Mac's AutoRecordTrigger.
+  - Audio as FLAC (SubFloor's own encoder, checked against the reference decoder) or WAV; IQ as
+    WAV with an auxi chunk, or SigMF.
+  - A recordings browser with in-app audio playback, and IQ files as a source with pause, seek,
+    loop and speed.
+- **Next is M5:** decoders (CW, PSK31, RTTY, FT8, WSPR).
 
 ## 1. Why rewrite, and what "done" looks like
 

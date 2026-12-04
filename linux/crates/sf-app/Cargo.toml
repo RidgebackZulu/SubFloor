@@ -13,6 +13,7 @@ sf-dsp = { path = "../sf-dsp" }
 sf-gfx = { path = "../sf-gfx" }
 sf-sdrplay = { path = "../sf-sdrplay" }
 sf-audio = { path = "../sf-audio" }
+sf-record = { path = "../sf-record" }
 egui.workspace = true
 egui-wgpu.workspace = true
 egui-winit.workspace = true

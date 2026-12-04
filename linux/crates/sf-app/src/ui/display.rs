@@ -22,10 +22,12 @@ pub struct Overlays<'a> {
     pub bookmarks: &'a mut Bookmarks,
     /// When each waterfall row arrived (Unix seconds), the newest last.
     pub row_times: &'a VecDeque<f64>,
-    /// Part of the display under another panel: the pointer there is not the display's.
-    pub covered: Option<Rect>,
+    /// Parts of the display under other panels: the pointer there is not the display's.
+    pub covered: Vec<Rect>,
     /// The bookmarks list is open.
     pub list_open: &'a mut bool,
+    /// The recordings browser is open.
+    pub files_open: &'a mut bool,
 }
 
 /// The band plan strip's height, points.
@@ -185,7 +187,7 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
 
     // MARK: Input
     let response = ui.interact(inner, id, Sense::click_and_drag());
-    let pointer = response.hover_pos().filter(|p| !ov.covered.is_some_and(|c| c.contains(*p)));
+    let pointer = response.hover_pos().filter(|p| !ov.covered.iter().any(|c| c.contains(*p)));
     // The band (or sub-band) under a point of the strip.
     let band_under = |p: Pos2, vstart: f64, vspan: f64| -> Option<(Band, Option<Band>)> {
         if !strip.is_some_and(|r| r.contains(p)) {
@@ -473,7 +475,9 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
     // Overlay switches, top right.
     let mut x = spec.right() - 8.0;
     let mut list_open = *ov.list_open;
-    let pills: [(&str, &mut bool, &str); 4] = [
+    let mut files_open = *ov.files_open;
+    let pills: [(&str, &mut bool, &str); 5] = [
+        ("FILES", &mut files_open, "recordings (O)"),
         ("LIST", &mut list_open, "the bookmarks list (K)"),
         ("UTC", &mut s.show_times, "time marks down the waterfall (T)"),
         ("FLAGS", &mut s.show_bookmarks, "bookmark flags"),
@@ -485,7 +489,15 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
             *changed = true;
         }
     }
+    // One panel at a time.
+    if files_open && !*ov.files_open {
+        list_open = false;
+    }
+    if list_open && !*ov.list_open {
+        files_open = false;
+    }
     *ov.list_open = list_open;
+    *ov.files_open = files_open;
     if s.view.is_some() {
         let full = span(s);
         painter.text(
@@ -507,6 +519,9 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
             c32([1.0; 3]),
         );
     }
+    // Recording and playback, top left.
+    draw_badges(&painter, skin, radio, s, pos2(spec.left() + if radio.overloaded() { 132.0 } else { 44.0 }, spec.top() + 6.0));
+
     // Why the RSP is not running, and what to do about it.
     if let Some((reason, fix)) = notice(s, radio) {
         let key = id.with("dismissed");
@@ -800,4 +815,41 @@ fn pill(ui: &Ui, skin: &Skin, painter: &egui::Painter, id: Id, x: &mut f32, y: f
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
+}
+
+/// Small badges for what is being recorded or played.
+fn draw_badges(painter: &egui::Painter, skin: &Skin, radio: &Radio, s: &Settings, at: Pos2) {
+    use super::recordings::{clock, size};
+    let pal = &skin.pal;
+    let font = egui::FontId::new(9.5, egui::FontFamily::Name("label".into()));
+    let mut x = at.x;
+    let mut badge = |text: String, colour: [f32; 3], filled: bool| {
+        let galley = painter.layout_no_wrap(text, font.clone(), if filled { c32([1.0; 3]) } else { c32(colour) });
+        let r = Rect::from_min_size(pos2(x, at.y), vec2(galley.size().x + 14.0, 18.0));
+        if filled {
+            painter.rect_filled(r, CornerRadius::same(4), c32a(colour, 0.9));
+        } else {
+            painter.rect_filled(r, CornerRadius::same(4), c32a(pal.display_bottom, 0.8));
+            painter.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, c32a(colour, 0.8)), egui::StrokeKind::Inside);
+        }
+        painter.galley(pos2(r.left() + 7.0, r.center().y - galley.size().y / 2.0), galley, c32([1.0; 3]));
+        x = r.right() + 6.0;
+    };
+    let audio = radio.listener.audio_rec.status();
+    if audio.recording {
+        let kind = if audio.auto { "AUTO" } else { "REC" };
+        badge(format!("● {kind}  {}  {}", clock(audio.seconds), size(audio.bytes)), pal.red, true);
+    } else if s.auto_record && s.squelch_on {
+        badge("AUTO ARMED".into(), pal.red, false);
+    }
+    let iq = radio.listener.iq_rec.status();
+    if iq.recording {
+        badge(format!("● IQ  {}  {}", clock(iq.seconds), size(iq.bytes)), pal.red, true);
+    }
+    if radio.playback.is_some() {
+        badge("▶ PLAYING A FILE".into(), pal.yellow, false);
+    }
+    if radio.player.is_some() {
+        badge("▶ PLAYING A RECORDING (RADIO HELD)".into(), pal.yellow, false);
+    }
 }

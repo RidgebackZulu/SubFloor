@@ -6,6 +6,7 @@ mod bookmarks;
 mod gpu;
 mod hw;
 mod listen;
+mod playback;
 mod radio;
 mod settings;
 mod theme;
@@ -32,7 +33,7 @@ const USAGE: &str = "Usage: subfloor-native [options]
   --seconds S            Run this long before the screenshot (default 4)
   --pointer X,Y          Put the pointer here for the screenshot (points)
   --event T:KIND:ARGS    Scripted input for screenshots, T seconds in: click:X,Y  drag:X1,Y1,X2,Y2
-                         wheel:X,Y,N  zoom:X,Y,N (Ctrl+wheel)  key:NAME (repeatable)
+                         wheel:X,Y,N  zoom:X,Y,N (Ctrl+wheel)  key:NAME or key:shift+NAME (repeatable)
   --probe-rsp            Report what the SDRplay API sees (service, version, devices), then exit
   --print-bandplan       Print the built-in band plan (to copy to ~/.config/subfloor/bandplan.toml)
   --version              Print the version
@@ -118,10 +119,14 @@ impl Scripted {
                 });
             }
             "key" => {
-                if let Some(key) = egui::Key::from_name(&self.name) {
+                let (modifiers, name) = match self.name.strip_prefix("shift+") {
+                    Some(n) => (Modifiers::SHIFT, n),
+                    None => (Modifiers::NONE, self.name.as_str()),
+                };
+                if let Some(key) = egui::Key::from_name(name) {
                     for (at, down) in [(self.at, true), (self.at + 0.05, false)] {
                         if crossed(at) {
-                            out.push(Event::Key { key, physical_key: None, pressed: down, repeat: false, modifiers: Modifiers::NONE });
+                            out.push(Event::Key { key, physical_key: None, pressed: down, repeat: false, modifiers });
                         }
                     }
                 }

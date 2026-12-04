@@ -4,6 +4,7 @@ use crate::settings::Settings;
 use sf_audio::{AudioOut, AudioStatus};
 use sf_dsp::rx::{Receiver, RxConfig};
 use sf_dsp::{AtomicF64, IqBlock};
+use sf_record::{AutoTiming, AutoTrigger, Context, FileFormat, Recorder, SampleFormat, Setup, StreamKind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver as Rx, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -17,6 +18,69 @@ pub struct ListenConfig {
     pub volume: f32,
     pub mute: bool,
     pub running: bool,
+    /// The mode's label, for recordings' names.
+    pub label: String,
+    /// The receiver, for SigMF ("SDRplay RSP1B").
+    pub hw: String,
+    pub rec: RecConfig,
+}
+
+/// How recordings are made.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecConfig {
+    pub folder: std::path::PathBuf,
+    pub audio_format: FileFormat,
+    pub audio_sample: SampleFormat,
+    pub iq_format: FileFormat,
+    pub iq_sample: SampleFormat,
+    pub pre_roll_s: f64,
+    pub iq_memory: u64,
+    /// Auto-record (it needs the squelch on).
+    pub auto: bool,
+    pub timing: AutoTiming,
+}
+
+impl RecConfig {
+    pub fn from(s: &Settings) -> Self {
+        Self {
+            folder: s.rec_folder(),
+            audio_format: s.rec_audio_format,
+            audio_sample: StreamKind::Audio.nearest(s.rec_audio_format, s.rec_audio_sample),
+            iq_format: s.rec_iq_format,
+            iq_sample: StreamKind::Iq.nearest(s.rec_iq_format, s.rec_iq_sample),
+            pre_roll_s: s.rec_pre_roll_s.clamp(5.0, 120.0),
+            iq_memory: s.rec_iq_memory_mb.clamp(64, 16_384) << 20,
+            auto: s.auto_record && s.squelch_on,
+            timing: s.auto_timing.normalized(),
+        }
+    }
+
+    pub fn audio_setup(&self) -> Setup {
+        Setup {
+            kind: StreamKind::Audio,
+            rate: sf_dsp::rx::AUDIO_RATE,
+            file_format: self.audio_format,
+            sample_format: self.audio_sample,
+            pre_roll_s: self.pre_roll_s,
+            // Room for auto-recording to commit late, for the longest timing on offer.
+            holdback_s: AutoTiming { stop_after: 600.0, start_after: 10.0, ..self.timing }.holdback_s(),
+            memory_limit: 512 << 20,
+            folder: self.folder.clone(),
+        }
+    }
+
+    pub fn iq_setup(&self, rate: f64) -> Setup {
+        Setup {
+            kind: StreamKind::Iq,
+            rate,
+            file_format: self.iq_format,
+            sample_format: self.iq_sample,
+            pre_roll_s: self.pre_roll_s,
+            holdback_s: 0.0,
+            memory_limit: self.iq_memory,
+            folder: self.folder.clone(),
+        }
+    }
 }
 
 impl ListenConfig {
@@ -39,6 +103,9 @@ impl ListenConfig {
             volume: s.volume as f32,
             mute: s.mute,
             running: s.running,
+            label: s.mode.label().to_string(),
+            hw: String::new(),
+            rec: RecConfig::from(s),
         }
     }
 }
@@ -51,6 +118,10 @@ pub struct Listener {
     pub signal_db: Arc<AtomicF64>,
     pub squelch_open: Arc<AtomicBool>,
     audio: Arc<AudioOut>,
+    /// The radio's audio is held (a recording is playing).
+    pub hold: Arc<AtomicBool>,
+    pub audio_rec: Arc<Recorder>,
+    pub iq_rec: Arc<Recorder>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -62,10 +133,23 @@ impl Listener {
         let signal_db = Arc::new(AtomicF64::new(-200.0));
         let squelch_open = Arc::new(AtomicBool::new(false));
         let audio = Arc::new(AudioOut::start(play));
-        let (c, v, q, sd, so, a) = (config.clone(), version.clone(), quit.clone(), signal_db.clone(), squelch_open.clone(), audio.clone());
-        let thread =
-            std::thread::Builder::new().name("sf-receiver".into()).spawn(move || run(c, v, q, input, sd, so, a)).expect("receiver thread");
-        Self { config, version, quit, signal_db, squelch_open, audio, thread: Some(thread) }
+        let hold = Arc::new(AtomicBool::new(false));
+        let rec = config.lock().unwrap().rec.clone();
+        let audio_rec = Arc::new(Recorder::new(rec.audio_setup()));
+        let iq_rec = Arc::new(Recorder::new(rec.iq_setup(2e6)));
+        let shared = Shared {
+            config: config.clone(),
+            version: version.clone(),
+            quit: quit.clone(),
+            signal_db: signal_db.clone(),
+            squelch_open: squelch_open.clone(),
+            audio: audio.clone(),
+            hold: hold.clone(),
+            audio_rec: audio_rec.clone(),
+            iq_rec: iq_rec.clone(),
+        };
+        let thread = std::thread::Builder::new().name("sf-receiver".into()).spawn(move || run(shared, input)).expect("receiver thread");
+        Self { config, version, quit, signal_db, squelch_open, audio, hold, audio_rec, iq_rec, thread: Some(thread) }
     }
 
     pub fn set(&self, config: ListenConfig) {
@@ -80,6 +164,10 @@ impl Listener {
     pub fn audio_status(&self) -> AudioStatus {
         self.audio.status()
     }
+
+    pub fn audio(&self) -> Arc<AudioOut> {
+        self.audio.clone()
+    }
 }
 
 impl Drop for Listener {
@@ -88,37 +176,62 @@ impl Drop for Listener {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        // Complete any recording.
+        self.audio_rec.finish(Duration::from_secs(5));
+        self.iq_rec.finish(Duration::from_secs(5));
     }
 }
 
-fn run(
+/// What the receiver thread shares with the panel.
+struct Shared {
     config: Arc<Mutex<ListenConfig>>,
     version: Arc<AtomicU64>,
     quit: Arc<AtomicBool>,
-    input: Rx<IqBlock>,
     signal_db: Arc<AtomicF64>,
     squelch_open: Arc<AtomicBool>,
     audio: Arc<AudioOut>,
-) {
+    hold: Arc<AtomicBool>,
+    audio_rec: Arc<Recorder>,
+    iq_rec: Arc<Recorder>,
+}
+
+fn run(sh: Shared, input: Rx<IqBlock>) {
     let mut seen = 0u64;
-    let mut current = config.lock().unwrap().clone();
-    audio.set_volume(current.volume);
+    let mut current = sh.config.lock().unwrap().clone();
+    sh.audio.set_volume(current.volume);
     let mut rx: Option<Receiver> = None;
     let mut out = Vec::with_capacity(4096);
-    // For testing: SUBFLOOR_AUDIO_WAV writes what is played to a WAV file as well.
     let mut wav = std::env::var("SUBFLOOR_AUDIO_WAV").ok().and_then(|p| crate::wav::Writer::create(&p, 48_000).ok());
-    while !quit.load(Ordering::Relaxed) {
+    let mut trigger: Option<AutoTrigger> = None;
+    let mut events = Vec::new();
+    // What the auto trigger last saw tuned: a retune or a new mode cuts a recording.
+    let mut tuned = (current.vfo_hz, current.label.clone());
+    let mut iq_rate = 0.0;
+    while !sh.quit.load(Ordering::Relaxed) {
         let block = match input.recv_timeout(Duration::from_millis(100)) {
             Ok(b) => b,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        let v = version.load(Ordering::Acquire);
+        let v = sh.version.load(Ordering::Acquire);
         if v != seen {
             seen = v;
-            current = config.lock().unwrap().clone();
+            current = sh.config.lock().unwrap().clone();
+            sh.audio_rec.configure(current.rec.audio_setup());
         }
-        // The VFO's offset in this block, from the tuning the block was taken at.
+
+        // IQ, as it came from the radio. A new sample rate ends an IQ recording (a file has one rate).
+        if block.rate_hz != iq_rate {
+            iq_rate = block.rate_hz;
+            sh.iq_rec.stop();
+        }
+        let iq_setup = current.rec.iq_setup(block.rate_hz);
+        sh.iq_rec.configure(iq_setup);
+        // SAFETY: Complex32 is #[repr(C)] { re, im }: the block is that many pairs of f32.
+        let iq: &[f32] = unsafe { std::slice::from_raw_parts(block.samples.as_ptr() as *const f32, block.samples.len() * 2) };
+        let iq_ctx = Context { center_hz: block.center_hz, label: "IQ".into(), hw: current.hw.clone() };
+        sh.iq_rec.push(iq, &iq_ctx);
+
         let mut cfg = current.rx.clone();
         cfg.input_rate = block.rate_hz;
         cfg.offset_hz = current.vfo_hz - block.center_hz;
@@ -133,12 +246,36 @@ fn run(
         let r = rx.as_mut().expect("receiver");
         out.clear();
         r.process(&block.samples, &mut out);
-        signal_db.set(r.signal_db as f64);
-        squelch_open.store(r.squelch_open(), Ordering::Relaxed);
+        sh.signal_db.set(r.signal_db as f64);
+        sh.squelch_open.store(r.squelch_open(), Ordering::Relaxed);
+
+        // Audio, as the receiver made it (before the volume and the mute).
+        let audio_ctx = Context { center_hz: current.vfo_hz, label: current.label.clone(), hw: current.hw.clone() };
+        sh.audio_rec.push(&out, &audio_ctx);
+        // Auto-recording follows the squelch gate.
+        events.clear();
+        let now_tuned = (current.vfo_hz, current.label.clone());
+        if current.rec.auto {
+            let t = trigger.get_or_insert_with(|| AutoTrigger::new(sf_dsp::rx::AUDIO_RATE, current.rec.timing));
+            t.timing = current.rec.timing;
+            if now_tuned != tuned {
+                t.cut(&mut events);
+            }
+            t.advance(sh.audio_rec.head(), r.squelch_open(), &mut events);
+        } else if let Some(mut t) = trigger.take() {
+            t.cut(&mut events);
+        }
+        tuned = now_tuned;
+        for e in &events {
+            sh.audio_rec.auto(e);
+        }
+
         if current.mute || !current.running {
             out.iter_mut().for_each(|v| *v = 0.0);
         }
-        audio.push(&out);
+        if !sh.hold.load(Ordering::Relaxed) {
+            sh.audio.push(&out);
+        }
         if let Some(w) = &mut wav {
             let g = if current.volume <= 0.0 { 0.0 } else { 10f32.powf((current.volume - 1.0) * 2.0) };
             let _ = w.write(&out.iter().map(|v| v * g).collect::<Vec<_>>());
