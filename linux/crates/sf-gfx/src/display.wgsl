@@ -130,7 +130,8 @@ fn fs_waterfall_blit(in: VsOut) -> @location(0) vec4<f32> {
     let line = (u.wf2.x + u32(max(floor(local.y), 0.0))) % h;
     let v = textureLoad(wf_tex, vec2<i32>(i32(floor(local.x)), i32(line)), 0).r;
     if (v < -900.0) {
-        return vec4<f32>(cmap(0.0) + dither(in.pos.xy), 1.0);
+        // No data here (outside what the row captured): a dim floor, not a black hole.
+        return vec4<f32>(cmap(0.035) + dither(in.pos.xy), 1.0);
     }
     let level = pow(clamp((v - u.levels.x) / u.levels.y, 0.0, 1.0), u.misc3.z);
     return vec4<f32>(cmap(level) + dither(in.pos.xy), 1.0);

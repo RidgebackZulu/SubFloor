@@ -22,6 +22,9 @@ pub struct IqBlock {
     pub t0: f64,
     /// True when the ADC clipped in this block (the RSP's power-overload warning).
     pub overload: bool,
+    /// Which stream this came from: 0 for the demo band, a new number each time the RSP starts.
+    /// The analyzer starts afresh when it changes, as on a retune.
+    pub stream: u32,
 }
 
 /// An `f64` that can be shared between threads without a lock.

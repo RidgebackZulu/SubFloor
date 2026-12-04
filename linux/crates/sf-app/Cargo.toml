@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 sf-dsp = { path = "../sf-dsp" }
 sf-gfx = { path = "../sf-gfx" }
+sf-sdrplay = { path = "../sf-sdrplay" }
 egui.workspace = true
 egui-wgpu.workspace = true
 egui-winit.workspace = true

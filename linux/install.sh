@@ -62,5 +62,5 @@ DESKTOP
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$data/applications" || true
 
 say "Installed: $prefix/bin/subfloor-native  (launcher: SubFloor (native))"
-echo "    This preview runs the built-in demo band; the RSP connects in milestone M1."
+echo "    With the SDRplay API installed it opens your RSP; check with: subfloor-native --probe-rsp"
 case ":$PATH:" in *":$prefix/bin:"*) ;; *) warn "$prefix/bin is not on your PATH" ;; esac

@@ -37,6 +37,9 @@ pub struct AnalyzerControl {
     config: Mutex<AnalyzerConfig>,
     version: AtomicU64,
     pub quit: AtomicBool,
+    /// Only blocks from this stream are analysed (u32::MAX: any), so a source that is stopping
+    /// cannot interleave with the one taking over.
+    pub active_stream: std::sync::atomic::AtomicU32,
     pub ffts: AtomicU64,
     pub dropped_frames: AtomicU64,
 }
@@ -47,6 +50,7 @@ impl AnalyzerControl {
             config: Mutex::new(config),
             version: AtomicU64::new(1),
             quit: AtomicBool::new(false),
+            active_stream: std::sync::atomic::AtomicU32::new(u32::MAX),
             ffts: AtomicU64::new(0),
             dropped_frames: AtomicU64::new(0),
         })
@@ -100,7 +104,7 @@ struct State {
     pending_t0: f64,
     pos: usize,
     hop: usize,
-    tuning: Option<(f64, f64)>,
+    tuning: Option<(f64, f64, u32)>,
     acc_trace: Vec<f32>,
     n_trace: u32,
     acc_row: Vec<f32>,
@@ -154,7 +158,7 @@ impl State {
     }
 
     fn feed(&mut self, block: &IqBlock, out: &SyncSender<SpectrumFrame>, control: &AnalyzerControl) -> bool {
-        let tuning = (block.center_hz, block.rate_hz);
+        let tuning = (block.center_hz, block.rate_hz, block.stream);
         if self.tuning != Some(tuning) {
             self.tuning = Some(tuning);
             self.reset_stream();
@@ -272,6 +276,10 @@ pub fn spawn(control: Arc<AnalyzerControl>, input: Receiver<IqBlock>, out: SyncS
                     state = State::new(control.get(), &mut planner);
                     state.tuning = tuning;
                 }
+                let active = control.active_stream.load(Ordering::Relaxed);
+                if active != u32::MAX && block.stream != active {
+                    continue;
+                }
                 if !state.feed(&block, &out, &control) {
                     return;
                 }
@@ -292,7 +300,7 @@ mod tests {
                 C32::new(amp * ph.cos() as f32, amp * ph.sin() as f32)
             })
             .collect();
-        IqBlock { samples, center_hz: 14e6, rate_hz: rate, t0, overload: false }
+        IqBlock { samples, center_hz: 14e6, rate_hz: rate, t0, overload: false, stream: 0 }
     }
 
     #[test]

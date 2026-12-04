@@ -81,6 +81,23 @@ pub fn tune(s: &mut Settings, hz: f64) {
     }
 }
 
+/// A notice when the RSP is wanted but not running: (what happened, what to do).
+fn notice(s: &Settings, radio: &Radio) -> Option<(String, String)> {
+    use crate::settings::Source;
+    use sf_sdrplay::RspState;
+    if s.source != Source::Rsp {
+        return None;
+    }
+    let st = radio.rsp_status.as_ref()?;
+    match &st.state {
+        RspState::Unavailable { reason, fix } => Some((reason.clone(), fix.clone())),
+        RspState::Connecting if st.since.elapsed().as_secs() >= 4 => {
+            Some(("The SDRplay service is slow to answer".into(), "If this lasts, restart it: sudo systemctl restart sdrplay".into()))
+        }
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radio, changed: &mut bool) -> DisplayOut {
     let id = Id::unique("display");
@@ -353,6 +370,39 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
             c32([1.0; 3]),
         );
     }
+    // Why the RSP is not running, and what to do about it.
+    if let Some((reason, fix)) = notice(s, radio) {
+        let key = id.with("dismissed");
+        let dismissed: Option<String> = ui.data(|d| d.get_temp(key));
+        if dismissed.as_deref() != Some(reason.as_str()) {
+            let w = (inner.width() - 120.0).min(760.0);
+            let r = Rect::from_min_size(pos2(inner.center().x - w / 2.0, spec.top() + 30.0), vec2(w, 50.0));
+            painter.rect_filled(r, CornerRadius::same(6), c32a(pal.display_bottom, 0.94));
+            painter.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, c32a(pal.yellow, 0.8)), egui::StrokeKind::Inside);
+            painter.rect_filled(Rect::from_min_size(r.min, vec2(4.0, r.height())), CornerRadius::same(2), c32(pal.yellow));
+            painter.text(
+                r.min + vec2(16.0, 9.0),
+                Align2::LEFT_TOP,
+                format!("{reason} — showing the demo band."),
+                egui::FontId::proportional(13.0),
+                c32(pal.display_text),
+            );
+            painter.text(r.min + vec2(16.0, 28.0), Align2::LEFT_TOP, &fix, egui::FontId::monospace(11.0), c32a(pal.display_text, 0.7));
+            let close = Rect::from_center_size(pos2(r.right() - 18.0, r.top() + 16.0), vec2(22.0, 22.0));
+            let resp = ui.interact(close, id.with("dismiss"), Sense::click());
+            painter.text(
+                close.center(),
+                Align2::CENTER_CENTER,
+                "×",
+                egui::FontId::proportional(16.0),
+                c32a(pal.display_text, if resp.hovered() { 1.0 } else { 0.6 }),
+            );
+            if resp.clicked() {
+                ui.data_mut(|d| d.insert_temp(key, reason.clone()));
+            }
+        }
+    }
+
     // The hover readout.
     if let Some(p) = pointer
         && !response.dragged()

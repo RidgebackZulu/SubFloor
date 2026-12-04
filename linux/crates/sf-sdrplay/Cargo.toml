@@ -1,0 +1,10 @@
+[package]
+name = "sf-sdrplay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The SDRplay API, loaded at run time"
+
+[dependencies]
+sf-dsp = { path = "../sf-dsp" }
+libloading.workspace = true

@@ -4,9 +4,9 @@ The ground-up Linux version of SubFloor: Rust, drawn entirely on the GPU (Vulkan
 native Wayland window made for Omarchy. The plan and its milestones are in
 [docs/linux-native-plan.md](../docs/linux-native-plan.md).
 
-**This is milestone M0: the display and the front panel.** It runs on a built-in demo band (a
-realistic slice of 9–19 MHz HF, generated as IQ), because the RSP connects in M1 and audio arrives in
-M2.
+**Milestones M0 and M1 are done: the display, the front panel and the RSP.** Audio (the
+receiver chain) arrives in M2. Without an RSP, a built-in demo band stands in: a realistic slice of
+9–19 MHz HF, generated as IQ.
 
 ## Install on Omarchy
 
@@ -55,6 +55,43 @@ cd linux && cargo run --release
 - **Performance:** **I** (or the STATS label in the status strip) shows the GPU, frame time, sample
   and FFT rates, and anything dropped.
 
+## The RSP
+
+SubFloor loads the SDRplay API 3.15 when it starts. One build therefore runs with or without the
+API installed. Install the API with `scripts/linux/install.sh --with-sdrplay`.
+
+- **Source.** **RSP** (the default) streams from the RSP. While the RSP is unavailable, the demo
+  band stands in, and a banner says why and what to do. **DEMO** always shows the demo band.
+- **Models.** RSP1, RSP1A, RSP1B, RSP2, RSPduo (as a single tuner) and RSPdx/dx-R2. The RF FRONT
+  END section shows each model's own switches: Bias-T, the FM and DAB notches, HDR (RSPdx) and the
+  antenna input (RSP2, RSPduo, RSPdx).
+- **Readouts.** The S-meter shows the front end's gain as the RSP reports it. With the hardware AGC
+  on, the IF gain knob follows the gain reduction the RSP chooses.
+- **Hot-plug.** An unplugged RSP is noticed and the demo takes over. Plug it back in and it is picked
+  up within a few seconds. The same goes for a stopped service.
+- **Diagnosis.** `subfloor-native --probe-rsp` reports what the API sees (service, version and
+  devices) without opening a window.
+
+### Checklist for a first run with the RSP
+
+1. Run `subfloor-native --probe-rsp`. It should list the RSP and its serial number.
+2. **Start.** The source lamp turns green with the model name, and the status strip shows the
+   model and serial number.
+3. **Tune.** Click, use the dial, or turn a frequency digit. The waterfall moves at once and never
+   smears across a retune.
+4. **Gain.** Turn LNA ATT and IF GAIN RED. The noise floor and the S-meter's GAIN readout follow.
+5. **AGC.** Set HW AGC to 50 Hz. The IF gain knob now follows the RSP.
+6. **Overload.** Set LNA ATT to 0 and IF gain reduction to 20 on a strong band (FM broadcast). The
+   OVERLOAD lamp lights.
+7. **Sample rates.** Try 6, 8 and 10 MS/s and some decimations. The span changes, and the stats
+   (**I**) show nothing dropped.
+8. **Unplug and replug.** Pull the RSP: a banner appears and the demo takes over. Plug it back in:
+   the RSP returns within a few seconds.
+9. **Stop the service.** Run `sudo systemctl stop sdrplay`: a banner appears. Run
+   `sudo systemctl start sdrplay`: the RSP comes back.
+
+Bias-T puts DC on the antenna socket. Turn it on only for an antenna or preamp that needs it.
+
 ## Using it
 
 | | |
@@ -89,5 +126,9 @@ cargo run --release -- --screenshot shot.png --seconds 6 --event 2:click:640,330
 The crates:
 
 - `sf-dsp`: the demo band, the RSP's tables and the spectrum analyzer.
+- `sf-sdrplay`: the SDRplay API, loaded when the app starts, and the RSP's own thread. Its
+  declarations are checked against the installed header, and it is tested end to end against a
+  mock library (`tests/mock_sdrplay.c`). `SUBFLOOR_SDRPLAY_LIB` points SubFloor at another copy of
+  the library.
 - `sf-gfx`: the WGSL shaders and renderers for the display and the front panel.
 - `sf-app`: the window, the layout, input, theme and settings.

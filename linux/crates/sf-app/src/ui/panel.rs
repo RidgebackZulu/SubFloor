@@ -5,13 +5,14 @@ use super::controls::{self, ButtonStyle, KnobSpec, button, fader, knob, lamp, se
 use super::display::{self, span, tune, view};
 use super::{Skin, c32, c32a, freq, rgba};
 use crate::radio::Radio;
-use crate::settings::{Agc, Mode, Settings};
+use crate::settings::{Agc, Mode, Settings, Source};
 use egui::{Align2, Id, Rect, Sense, Ui, pos2, vec2};
 use sf_dsp::analyzer::FFT_SIZES;
 use sf_dsp::rsp;
 use sf_dsp::window::WindowKind;
 use sf_gfx::colormap::Colormap;
 use sf_gfx::widgets::{Kind, Widget};
+use sf_sdrplay::RspState;
 
 pub const TOP_H: f32 = 172.0;
 pub const SIDE_W: f32 = 384.0;
@@ -39,14 +40,22 @@ pub fn top(ui: &mut Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &R
         s.running = !s.running;
         *changed = true;
     }
-    let lamps =
-        [("DEMO", 1.0, skin.pal.yellow), ("RSP", 0.0, skin.pal.green), ("OVL", if radio.overloaded() { 1.0 } else { 0.0 }, skin.pal.red)];
-    for (i, (name, on, col)) in lamps.into_iter().enumerate() {
-        let c = pos2(x0 + 34.0 + i as f32 * 27.0, y0 + 96.0);
-        lamp(skin, c, 5.0, if s.running || name == "OVL" { on } else { 0.0 }, col);
-        skin.silk(ui.painter(), c + vec2(0.0, 10.0), Align2::CENTER_TOP, name, 7.5, skin.dim());
+    // The source: the RSP (with the demo band standing in while it is unavailable) or the demo.
+    let sources = [("RSP", Source::Rsp), ("DEMO", Source::Demo)];
+    for (i, (name, src)) in sources.into_iter().enumerate() {
+        let r = Rect::from_min_size(pos2(x0 + 16.0 + i as f32 * 46.0, y0 + 84.0), vec2(42.0, 24.0));
+        if button(ui, skin, Id::unique(("source", name)), r, name, s.source == src, ButtonStyle::Led).clicked() && s.source != src {
+            s.source = src;
+            *changed = true;
+        }
     }
-    skin.silk(ui.painter(), pos2(x0 + 61.0, y0 + 136.0), Align2::CENTER_TOP, "SOURCE", 8.0, skin.dim());
+    let (state_text, state_col, state_on) = source_state(skin, s, radio);
+    let lc = pos2(x0 + 22.0, y0 + 124.0);
+    lamp(skin, lc, 4.5, state_on, state_col);
+    skin.silk(ui.painter(), lc + vec2(10.0, 0.0), Align2::LEFT_CENTER, &state_text, 8.0, skin.face_text());
+    let oc = pos2(x0 + 22.0, y0 + 144.0);
+    lamp(skin, oc, 4.5, if radio.overloaded() { 1.0 } else { 0.0 }, skin.pal.red);
+    skin.silk(ui.painter(), oc + vec2(10.0, 0.0), Align2::LEFT_CENTER, "OVERLOAD", 8.0, skin.dim());
 
     // The frequency display.
     let vfd = Rect::from_min_size(pos2(x0 + 124.0, y0 + 16.0), vec2(474.0, 92.0));
@@ -95,6 +104,23 @@ pub fn top(ui: &mut Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &R
     let dial = Rect::from_center_size(pos2(rect.right() - dial_d * 0.5 - 28.0, rect.center().y + 2.0), vec2(dial_d, dial_d));
     if dial.left() > step_cell.right() + 4.0 {
         tuning_dial(ui, skin, dial, s, changed);
+    }
+}
+
+/// The source lamp: what is feeding the display, and how the RSP is doing.
+fn source_state(skin: &Skin, s: &Settings, radio: &Radio) -> (String, [f32; 3], f32) {
+    let on = if s.running { 1.0 } else { 0.25 };
+    match (&s.source, &radio.rsp_status) {
+        (Source::Demo, _) => ("DEMO BAND".into(), skin.pal.yellow, on),
+        (Source::Rsp, Some(st)) => match &st.state {
+            RspState::Streaming | RspState::Idle => {
+                let name = st.info.as_ref().map(|i| i.model.name().to_uppercase()).unwrap_or_else(|| "RSP".into());
+                (name, skin.pal.green, on)
+            }
+            RspState::Connecting => ("CONNECTING".into(), skin.pal.yellow, 0.6),
+            RspState::Unavailable { .. } => ("NO RSP · DEMO".into(), skin.pal.red, 1.0),
+        },
+        (Source::Rsp, None) => ("CONNECTING".into(), skin.pal.yellow, 0.6),
     }
 }
 
@@ -357,11 +383,15 @@ pub fn side(ui: &mut Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &
     section(ui, skin, sec, "RF FRONT END");
     let cw = w / 3.0;
     let row = |i: f32, top: f32, h: f32| Rect::from_min_size(pos2(x0 + cw * i, top), vec2(cw, h));
-    let table = rsp::lna_attenuation_db(s.center_hz);
-    let lna_labels: Vec<String> = table.iter().map(|a| format!("{a:.0}")).collect();
+    let model = radio.model();
+    let states = model.lna_states(s.center_hz);
+    let (lna_labels, lna_title): (Vec<String>, &str) = match model.lna_attenuation_db(s.center_hz) {
+        Some(table) => (table.iter().map(|a| format!("{a:.0}")).collect(), "LNA ATT dB"),
+        None => ((0..states).map(|i| format!("{i}")).collect(), "LNA STATE"),
+    };
     let lna_refs: Vec<&str> = lna_labels.iter().map(|l| l.as_str()).collect();
-    let mut lna = (s.lna_state as usize).min(table.len() - 1);
-    if selector(ui, skin, Id::unique("lna"), row(0.0, y + 12.0, 106.0), &mut lna, &lna_refs, "LNA ATT dB").changed() {
+    let mut lna = (s.lna_state as usize).min(states - 1);
+    if selector(ui, skin, Id::unique("lna"), row(0.0, y + 12.0, 106.0), &mut lna, &lna_refs, lna_title).changed() {
         s.lna_state = lna as u32;
         *changed = true;
     }
@@ -398,14 +428,39 @@ pub fn side(ui: &mut Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &
         s.ppm = ppm;
         *changed = true;
     }
+    // The model's own switches: Bias-T, the broadcast notches, HDR, and the antenna input.
     let bx = x0 + cw * 2.0 + 10.0;
     let bw = cw - 20.0;
-    for (i, (name, flag)) in
-        [("BIAS-T", &mut s.bias_t), ("FM NOTCH", &mut s.rf_notch), ("DAB NOTCH", &mut s.dab_notch)].into_iter().enumerate()
-    {
-        let r = Rect::from_min_size(pos2(bx, y2 + 2.0 + i as f32 * 30.0), vec2(bw, 25.0));
-        if button(ui, skin, Id::unique(("rf", name)), r, name, *flag, ButtonStyle::Led).clicked() {
-            *flag = !*flag;
+    let antennas = model.antennas();
+    let mut toggles: Vec<(&str, bool, u8)> = Vec::new();
+    if model.has_bias_t() {
+        toggles.push(("BIAS-T", s.bias_t, 0));
+    }
+    if model.has_fm_notch() {
+        toggles.push(("FM NOTCH", s.rf_notch, 1));
+    }
+    if model.has_dab_notch() {
+        toggles.push(("DAB NOTCH", s.dab_notch, 2));
+    }
+    if model.has_hdr() {
+        toggles.push(("HDR", s.hdr, 3));
+    }
+    let ant_label = antennas.get(s.antenna.min(antennas.len().saturating_sub(1))).map(|a| format!("ANT {a}"));
+    if let Some(l) = &ant_label {
+        toggles.push((l.as_str(), true, 4));
+    }
+    let n = toggles.len().max(1) as f32;
+    let bh = ((88.0 - (n - 1.0) * 5.0) / n).min(25.0);
+    for (i, (name, on, which)) in toggles.into_iter().enumerate() {
+        let r = Rect::from_min_size(pos2(bx, y2 + 2.0 + i as f32 * (bh + 5.0)), vec2(bw, bh));
+        if button(ui, skin, Id::unique(("rf", which)), r, name, on, ButtonStyle::Led).clicked() {
+            match which {
+                0 => s.bias_t = !s.bias_t,
+                1 => s.rf_notch = !s.rf_notch,
+                2 => s.dab_notch = !s.dab_notch,
+                3 => s.hdr = !s.hdr,
+                _ => s.antenna = (s.antenna + 1) % antennas.len().max(1),
+            }
             *changed = true;
         }
     }
@@ -603,8 +658,15 @@ pub fn status(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Ra
     let p = ui.painter();
     let y = rect.center().y;
     let st = radio.stats;
+    let source = match (&s.source, radio.rsp_status.as_ref()) {
+        (Source::Rsp, Some(st)) if radio.rsp_streaming() => {
+            st.info.as_ref().map(|i| format!("{} {}", i.model.name(), i.serial)).unwrap_or_else(|| "RSP".into())
+        }
+        (Source::Rsp, _) => "DEMO BAND (NO RSP)".into(),
+        (Source::Demo, _) => "DEMO BAND".into(),
+    };
     let left = format!(
-        "DEMO BAND  ·  {}  ·  {:.2} MS/s  ·  FFT {}  ·  {:.0} FFT/s  ·  {} rows/s",
+        "{source}  ·  {}  ·  {:.2} MS/s  ·  FFT {}  ·  {:.0} FFT/s  ·  {} rows/s",
         if s.running { "RUNNING" } else { "STOPPED" },
         st.samples_per_s / 1e6,
         s.fft_size,

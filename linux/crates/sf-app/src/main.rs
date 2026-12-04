@@ -29,6 +29,7 @@ const USAGE: &str = "Usage: subfloor-native [options]
   --pointer X,Y          Put the pointer here for the screenshot (points)
   --event T:KIND:ARGS    Scripted input for screenshots, T seconds in: click:X,Y  drag:X1,Y1,X2,Y2
                          wheel:X,Y,N  zoom:X,Y,N (Ctrl+wheel)  key:NAME (repeatable)
+  --probe-rsp            Report what the SDRplay API sees (service, version, devices), then exit
   --version              Print the version
   -h, --help             This help
 
@@ -155,6 +156,10 @@ fn main() {
             "--event" => {
                 let v = value("--event");
                 args.events.push(Scripted::parse(&v).unwrap_or_else(|| fail(&format!("--event {v}"))));
+            }
+            "--probe-rsp" => {
+                print!("{}", sf_sdrplay::probe());
+                return;
             }
             "--version" => {
                 println!("SubFloor {} (native, M0)", env!("CARGO_PKG_VERSION"));

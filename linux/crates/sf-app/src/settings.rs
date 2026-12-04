@@ -54,6 +54,15 @@ impl Mode {
     }
 }
 
+/// Where the IQ comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    /// The RSP (with the demo band standing in while it is unavailable).
+    Rsp,
+    Demo,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Agc {
@@ -67,6 +76,9 @@ pub enum Agc {
 #[serde(default)]
 pub struct Settings {
     pub running: bool,
+    pub source: Source,
+    /// The RSP to open (None: the first one found).
+    pub rsp_serial: Option<String>,
     pub center_hz: f64,
     pub vfo_hz: f64,
     pub mode: Mode,
@@ -84,6 +96,12 @@ pub struct Settings {
     pub rf_notch: bool,
     pub dab_notch: bool,
     pub ppm: f64,
+    /// The antenna input (RSP2, RSPduo, RSPdx), as an index into the model's inputs.
+    pub antenna: usize,
+    /// High dynamic range mode (RSPdx, below 2 MHz).
+    pub hdr: bool,
+    pub dc_correction: bool,
+    pub iq_correction: bool,
     // The display.
     pub fft_size: usize,
     pub window: String,
@@ -109,6 +127,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             running: true,
+            source: Source::Rsp,
+            rsp_serial: None,
             center_hz: 14_100_000.0,
             vfo_hz: 14_074_000.0,
             mode: Mode::Usb,
@@ -125,6 +145,10 @@ impl Default for Settings {
             rf_notch: false,
             dab_notch: false,
             ppm: 0.0,
+            antenna: 0,
+            hdr: false,
+            dc_correction: true,
+            iq_correction: true,
             fft_size: 65_536,
             window: "B-HARRIS".into(),
             averaging: 0.55,

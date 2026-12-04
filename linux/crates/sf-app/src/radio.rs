@@ -1,18 +1,23 @@
-//! The radio as the panel sees it: the source (the demo band until M1 brings the RSP), the
-//! analyzer, the tuning, and the latest spectrum.
+//! The radio as the panel sees it: the source (the RSP, with the demo band standing in while it is
+//! unavailable), the analyzer, the tuning, and the latest spectrum.
 
-use crate::settings::{Agc, Settings};
+use crate::settings::{Agc, Settings, Source};
 use sf_dsp::analyzer::{self, AnalyzerConfig, AnalyzerControl, SpectrumFrame};
 use sf_dsp::demo::{self, DemoControl};
 use sf_dsp::window::WindowKind;
 use sf_dsp::{IqBlock, rsp};
+use sf_sdrplay::{Model, Rsp, RspConfig, RspState, RspStatus};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::Instant;
 
 pub struct Radio {
     demo: Arc<DemoControl>,
+    iq_tx: SyncSender<IqBlock>,
+    rsp: Option<Rsp>,
+    /// The RSP's state as of the last poll (None while the demo band is chosen).
+    pub rsp_status: Option<RspStatus>,
     analyzer: Arc<AnalyzerControl>,
     frames: Receiver<SpectrumFrame>,
     threads: Vec<std::thread::JoinHandle<()>>,
@@ -53,9 +58,12 @@ impl Radio {
         let analyzer = AnalyzerControl::new(analyzer_config(settings));
         let (iq_tx, iq_rx) = sync_channel::<IqBlock>(64);
         let (frame_tx, frame_rx) = sync_channel::<SpectrumFrame>(512);
-        let threads = vec![demo::spawn(demo.clone(), iq_tx), analyzer::spawn(analyzer.clone(), iq_rx, frame_tx)];
+        let threads = vec![demo::spawn(demo.clone(), iq_tx.clone()), analyzer::spawn(analyzer.clone(), iq_rx, frame_tx)];
         let mut radio = Self {
             demo,
+            iq_tx,
+            rsp: None,
+            rsp_status: None,
             analyzer,
             frames: frame_rx,
             threads,
@@ -84,13 +92,38 @@ impl Radio {
         self.demo.center_hz.set(s.center_hz * (1.0 - s.ppm * 1e-6));
         self.demo.if_bandwidth_hz.set((s.if_bandwidth_khz as f64 * 1e3).min(rate));
         self.demo.gain_db.set(self.gain_db(s));
-        self.demo.running.store(s.running, Ordering::Relaxed);
         self.analyzer.set(analyzer_config(s));
+        match s.source {
+            Source::Rsp => {
+                let config = rsp_config(s);
+                match &self.rsp {
+                    Some(r) => r.apply(config),
+                    None => self.rsp = Some(Rsp::spawn(config, self.iq_tx.clone())),
+                }
+            }
+            Source::Demo => {
+                // Dropping it closes the device (on its own thread).
+                self.rsp = None;
+                self.rsp_status = None;
+            }
+        }
+        self.demo.running.store(s.running && !self.rsp_streaming(), Ordering::Relaxed);
+    }
+
+    /// The RSP is open and its IQ is what the display shows.
+    pub fn rsp_streaming(&self) -> bool {
+        self.rsp_status.as_ref().is_some_and(|st| st.state == RspState::Streaming)
+    }
+
+    /// The model the panel shows controls for: the RSP's, or an RSP1B for the demo band (which
+    /// models one).
+    pub fn model(&self) -> Model {
+        self.rsp_status.as_ref().and_then(|st| st.info.as_ref().map(|i| i.model)).unwrap_or(Model::Rsp1b)
     }
 
     /// Front-end gain relative to the demo's nominal (LNA state 3, 40 dB IF gain reduction).
     pub fn gain_db(&self, s: &Settings) -> f64 {
-        let table = rsp::lna_attenuation_db(s.center_hz);
+        let table = self.model().lna_attenuation_db(s.center_hz).unwrap_or_else(|| rsp::lna_attenuation_db(s.center_hz));
         let att = table[(s.lna_state as usize).min(table.len() - 1)] as f64;
         let nominal = table[3.min(table.len() - 1)] as f64;
         let gr = if s.agc == Agc::Off { s.if_gain_reduction } else { self.agc_gr };
@@ -99,6 +132,23 @@ impl Radio {
 
     /// Takes everything the analyzer produced since the last frame.
     pub fn poll(&mut self, s: &Settings) {
+        // The RSP's state decides whether the demo band stands in for it.
+        let was_streaming = self.rsp_streaming();
+        self.rsp_status = self.rsp.as_ref().map(|r| r.status());
+        if self.rsp_streaming() != was_streaming {
+            self.demo.running.store(s.running && !self.rsp_streaming(), Ordering::Relaxed);
+        }
+        // Analyse only the source that is on.
+        let active = match &self.rsp_status {
+            Some(st) if st.state == RspState::Streaming => st.stream,
+            _ => 0,
+        };
+        self.analyzer.active_stream.store(active, Ordering::Relaxed);
+        if let Some(st) = &self.rsp_status
+            && st.overload
+        {
+            self.overload_until = Instant::now() + std::time::Duration::from_millis(400);
+        }
         self.new_rows.clear();
         let mut latest: Option<SpectrumFrame> = None;
         for f in self.frames.try_iter() {
@@ -154,6 +204,13 @@ impl Radio {
     /// The RSP's hardware AGC, modelled: steers the IF gain reduction so the strongest signal sits
     /// at the set point.
     fn run_agc(&mut self, f: &SpectrumFrame, s: &Settings) {
+        // The RSP runs its own AGC and reports the gain reduction it chose.
+        if self.rsp_streaming() {
+            if let Some(gr) = self.rsp_status.as_ref().and_then(|st| st.gr_db).filter(|_| s.agc != Agc::Off) {
+                self.agc_gr = gr as f64;
+            }
+            return;
+        }
         let speed = match s.agc {
             Agc::Off => {
                 self.agc_gr = s.if_gain_reduction;
@@ -174,12 +231,14 @@ impl Radio {
         let now = Instant::now();
         let st = &mut self.stats;
         let ffts = self.analyzer.ffts.load(Ordering::Relaxed);
-        let samples = self.demo.generated_samples.load(Ordering::Relaxed);
+        let rsp = self.rsp_status.as_ref().filter(|st| st.state == RspState::Streaming);
+        let samples = rsp.map(|st| st.samples).unwrap_or_else(|| self.demo.generated_samples.load(Ordering::Relaxed));
         match st.last_t {
             Some(t) if now.duration_since(t).as_secs_f64() >= 0.5 => {
                 let dt = now.duration_since(t).as_secs_f64();
                 st.ffts_per_s = (ffts - st.last_ffts) as f64 / dt;
-                st.samples_per_s = (samples - st.last_samples) as f64 / dt;
+                // (The count starts again when the source changes.)
+                st.samples_per_s = samples.saturating_sub(st.last_samples) as f64 / dt;
                 st.last_ffts = ffts;
                 st.last_samples = samples;
                 st.last_t = Some(now);
@@ -191,7 +250,7 @@ impl Radio {
             }
             _ => {}
         }
-        st.dropped_samples = self.demo.dropped_samples.load(Ordering::Relaxed);
+        st.dropped_samples = rsp.map(|r| r.dropped).unwrap_or_else(|| self.demo.dropped_samples.load(Ordering::Relaxed));
         st.dropped_frames = self.analyzer.dropped_frames.load(Ordering::Relaxed);
         st.source_load = self.demo.load_permille.load(Ordering::Relaxed) as f64 / 1000.0;
     }
@@ -201,6 +260,7 @@ impl Radio {
     }
 
     pub fn shutdown(&mut self) {
+        self.rsp = None;
         self.demo.quit.store(true, Ordering::Relaxed);
         self.analyzer.quit.store(true, Ordering::Relaxed);
         for t in self.threads.drain(..) {
@@ -212,6 +272,35 @@ impl Radio {
 impl Drop for Radio {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+/// The settings as the RSP takes them.
+fn rsp_config(s: &Settings) -> RspConfig {
+    RspConfig {
+        running: s.running,
+        serial: s.rsp_serial.clone(),
+        center_hz: s.center_hz,
+        sample_rate: s.sample_rate,
+        decimation: s.decimation,
+        if_bandwidth_khz: s.if_bandwidth_khz,
+        lna_state: s.lna_state,
+        gr_db: s.if_gain_reduction.round().clamp(20.0, 59.0) as u32,
+        agc_hz: match s.agc {
+            Agc::Off => 0,
+            Agc::Hz5 => 5,
+            Agc::Hz50 => 50,
+            Agc::Hz100 => 100,
+        },
+        agc_setpoint_dbfs: s.agc_setpoint.round() as i32,
+        bias_t: s.bias_t,
+        fm_notch: s.rf_notch,
+        dab_notch: s.dab_notch,
+        ppm: s.ppm,
+        antenna: s.antenna,
+        hdr: s.hdr,
+        dc_correction: s.dc_correction,
+        iq_correction: s.iq_correction,
     }
 }
 

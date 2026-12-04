@@ -11,7 +11,10 @@ practice. The Mac app is not affected.
   (4 GB) driving a 3072×1920 Retina display at 60 Hz, at 2× scaling.
 - **M0 is built** (`linux/`, see [linux/README.md](../linux/README.md)): the GPU display, a
   realistic front panel, the demo band, the theme and the performance overlay.
-- **Next is M1:** the SDRplay API, loaded at run time.
+- **M1 is built:** the SDRplay API loaded at run time, on the RSP's own thread. It has per-model
+  controls, IQ blocks tagged with the frequency they were taken at, overload and gain events,
+  hot-plug, and a demo fallback with a banner. It is tested against a mock library.
+- **Next is M2:** listening (the receiver chain and PipeWire audio).
 
 ## 1. Why rewrite, and what "done" looks like
 
