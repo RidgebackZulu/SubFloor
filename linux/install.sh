@@ -25,7 +25,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [[ -f "$here/Cargo.toml" ]] || die "Run this from a SubFloor checkout."
 
 if (( install_deps )) && command -v pacman >/dev/null 2>&1; then
-    pkgs=(vulkan-icd-loader fontconfig libxkbcommon wayland)
+    pkgs=(vulkan-icd-loader fontconfig libxkbcommon wayland libpulse)
     command -v cargo >/dev/null 2>&1 || pkgs+=(rust)
     # A Vulkan driver for each GPU, if none is installed yet (Omarchy normally has them).
     if ! ls /usr/share/vulkan/icd.d/*.json >/dev/null 2>&1; then
