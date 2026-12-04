@@ -8,7 +8,7 @@
 struct Uniforms {
     spec_rect: vec4<f32>,   // x, y, w, h in framebuffer pixels
     wf_rect: vec4<f32>,
-    view: vec4<f32>,        // view start (hi, lo parts of the Hz value), span Hz, row pixel height
+    view: vec4<f32>,        // texture view start (hi, lo parts of the Hz value, on the column grid), span Hz, row px
     levels: vec4<f32>,      // waterfall floor dB, range dB, spectrum top dB, spectrum bottom dB
     bg_top: vec4<f32>,
     bg_bottom: vec4<f32>,
@@ -19,8 +19,8 @@ struct Uniforms {
     misc: vec4<f32>,        // line width px, time s, dither, persistence on
     misc2: vec4<f32>,       // fill on, peak on, glow, persistence normalisation
     persist: vec4<u32>,     // persistence width, height
-    misc3: vec4<f32>,       // persistence decay, scale (px per dp), waterfall gamma, _
-    wf2: vec4<u32>,         // texture line of the newest row, texture height
+    misc3: vec4<f32>,       // persistence decay, scale (px per dp), waterfall gamma, pan fraction of a column
+    wf2: vec4<u32>,         // texture line of the newest row, texture height, texture column of view x 0, width
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -112,14 +112,18 @@ fn waterfall_db(x: f32, age: u32) -> f32 {
 }
 
 // Draws waterfall rows into the ring texture, as dB (levels and colours are applied when it is
-// shown, so changing them costs nothing). Texture line L holds the row (L − newest line) mod
-// height rows old. Only new rows are drawn each frame.
+// shown, so changing them costs nothing). The texture is a ring both ways:
+// - texture line L holds the row (L − newest line) mod height rows old;
+// - texture column C holds view column (C − base column) mod width.
+// Only new rows, and the columns a pan uncovers, are drawn each frame.
 @fragment
 fn fs_waterfall_tex(in: VsOut) -> @location(0) vec4<f32> {
     let h = u.wf2.y;
+    let w = u.wf2.w;
     let line = u32(floor(in.pos.y));
     let age = (line + h - u.wf2.x) % h;
-    return vec4<f32>(waterfall_db(floor(in.pos.x), age), 0.0, 0.0, 1.0);
+    let x = (u32(floor(in.pos.x)) + w - u.wf2.z) % w;
+    return vec4<f32>(waterfall_db(f32(x), age), 0.0, 0.0, 1.0);
 }
 
 // Shows the ring texture, newest row at the top, through the levels and the colour map.
@@ -127,8 +131,19 @@ fn fs_waterfall_tex(in: VsOut) -> @location(0) vec4<f32> {
 fn fs_waterfall_blit(in: VsOut) -> @location(0) vec4<f32> {
     let local = in.pos.xy - u.wf_rect.xy;
     let h = u.wf2.y;
+    let w = u.wf2.w;
     let line = (u.wf2.x + u32(max(floor(local.y), 0.0))) % h;
-    let v = textureLoad(wf_tex, vec2<i32>(i32(floor(local.x)), i32(line)), 0).r;
+    // The view sits a fraction of a column past the texture's grid: blend the two columns.
+    let x = min(u32(max(floor(local.x), 0.0)), w - 1u);
+    let x1 = min(x + 1u, w - 1u);
+    let a = textureLoad(wf_tex, vec2<i32>(i32((x + u.wf2.z) % w), i32(line)), 0).r;
+    let b = textureLoad(wf_tex, vec2<i32>(i32((x1 + u.wf2.z) % w), i32(line)), 0).r;
+    var v = a;
+    if (a > -900.0 && b > -900.0) {
+        v = mix(a, b, u.misc3.w);
+    } else if (u.misc3.w > 0.5) {
+        v = b;
+    }
     if (v < -900.0) {
         // No data here (outside what the row captured): a dim floor, not a black hole.
         return vec4<f32>(cmap(0.035) + dither(in.pos.xy), 1.0);

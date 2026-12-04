@@ -64,8 +64,10 @@ impl Sample for f32 {}
 impl Sample for C32 {}
 
 impl<T: Sample> Decimator<T> {
-    pub fn new(taps: Vec<f32>, factor: usize) -> Self {
+    pub fn new(mut taps: Vec<f32>, factor: usize) -> Self {
         let n = taps.len();
+        // Stored reversed, so each output is a plain dot product with its window.
+        taps.reverse();
         Self { taps, factor: factor.max(1), history: vec![T::default(); n.saturating_sub(1)], phase: 0 }
     }
 
@@ -80,13 +82,7 @@ impl<T: Sample> Decimator<T> {
         let mut i = self.phase;
         // Output k uses history[i .. i + p] (the newest sample last).
         while i + p <= self.history.len() {
-            let window = &self.history[i..i + p];
-            let mut acc = T::default();
-            // Taps reversed against the window: a convolution.
-            for (x, &h) in window.iter().zip(self.taps.iter().rev()) {
-                acc = acc + *x * h;
-            }
-            out.push(acc);
+            out.push(dot(&self.history[i..i + p], &self.taps));
             i += self.factor;
         }
         // Everything before the next output's window can go; the phase carries a decimation step
@@ -95,6 +91,25 @@ impl<T: Sample> Decimator<T> {
         self.history.drain(..drop);
         self.phase = i - drop;
     }
+}
+
+/// A dot product in four independent sums, which the compiler turns into vector code.
+#[inline]
+fn dot<T: Sample>(x: &[T], h: &[f32]) -> T {
+    let mut acc = [T::default(); 4];
+    let xs = x.chunks_exact(4);
+    let hs = h.chunks_exact(4);
+    let (xr, hr) = (xs.remainder(), hs.remainder());
+    for (xc, hc) in xs.zip(hs) {
+        for k in 0..4 {
+            acc[k] = acc[k] + xc[k] * hc[k];
+        }
+    }
+    let mut sum = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+    for (v, &c) in xr.iter().zip(hr) {
+        sum = sum + *v * c;
+    }
+    sum
 }
 
 #[cfg(test)]

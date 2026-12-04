@@ -98,7 +98,13 @@ pub struct DisplayRenderer {
     tex_dirty: bool,
     /// Waterfall lines drawn last frame (a full redraw draws every line).
     pub last_wf_lines: u32,
+    /// Waterfall columns a pan uncovered last frame.
+    pub last_wf_columns: u32,
     pub full_redraws: u64,
+    /// The view start the texture's column grid counts from, Hz.
+    tex_origin_hz: f64,
+    /// The grid column at view x 0, as drawn.
+    tex_col: i64,
     persist_pipeline: wgpu::ComputePipeline,
     depth: u32,
     row_bins: usize,
@@ -269,7 +275,10 @@ impl DisplayRenderer {
             tex_key: 0,
             tex_dirty: true,
             last_wf_lines: 0,
+            last_wf_columns: 0,
             full_redraws: 0,
+            tex_origin_hz: 0.0,
+            tex_col: 0,
             persist_pipeline,
             depth,
             row_bins,
@@ -473,43 +482,77 @@ impl DisplayRenderer {
             self.wf_tex = Some(WaterfallTexture { _texture: texture, view, group, size: (tw, th) });
             self.tex_dirty = true;
         }
-        // Anything that changes how every row looks means drawing them all again.
+        // Anything that changes how every row looks means drawing them all again. Panning does
+        // not: the texture is a ring sideways too, so a pan draws only the columns it uncovers.
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            // Levels and colours are applied when the texture is shown: only the view and the
+            // Levels and colours are applied when the texture is shown: only the zoom and the
             // history's shape matter here.
-            (p.view_start_hz.to_bits(), p.view_span_hz.to_bits(), self.depth, self.row_bins).hash(&mut h);
+            (p.view_span_hz.to_bits(), p.waterfall_rect[2].to_bits(), self.depth, self.row_bins).hash(&mut h);
             h.finish()
         };
         if key != self.tex_key {
             self.tex_key = key;
             self.tex_dirty = true;
         }
+        let px_hz = p.view_span_hz / p.waterfall_rect[2].max(1.0) as f64;
+        let mut grid = (p.view_start_hz - self.tex_origin_hz) / px_hz;
+        if self.tex_dirty || !grid.is_finite() || grid.abs() > 1e12 {
+            self.tex_origin_hz = p.view_start_hz;
+            grid = 0.0;
+        }
+        // A pan of whole columns, give or take rounding, lands on the grid exactly.
+        if (grid - grid.round()).abs() < 1e-4 {
+            grid = grid.round();
+        }
+        let col = grid.floor() as i64;
+        let frac = (grid - col as f64) as f32;
+        let shift = col - self.tex_col;
         let new_rows = self.rows_pushed - self.rows_drawn;
         self.rows_drawn = self.rows_pushed;
-        // Line ranges to draw this frame.
+        // Line ranges (full width) and column ranges (full height) to draw this frame.
         let mut lines: Vec<(u32, u32)> = Vec::new();
-        if self.tex_dirty || new_rows >= th as u64 {
+        let mut columns: Vec<(u32, u32)> = Vec::new();
+        let base = col.rem_euclid(tw as i64) as u32;
+        if self.tex_dirty || new_rows >= th as u64 || shift.unsigned_abs() >= tw as u64 {
             self.ring_top = 0;
             lines.push((0, th));
             self.tex_dirty = false;
             self.full_redraws += 1;
-        } else if new_rows > 0 {
-            let k = new_rows as u32;
-            self.ring_top = (self.ring_top + th - k) % th;
-            let end = self.ring_top + k;
-            if end <= th {
-                lines.push((self.ring_top, k));
-            } else {
-                lines.push((self.ring_top, th - self.ring_top));
-                lines.push((0, end - th));
+        } else {
+            if shift != 0 {
+                // View columns that came into sight, as texture columns (wrapping at the edge).
+                let n = shift.unsigned_abs() as u32;
+                let first_view = if shift > 0 { tw - n } else { 0 };
+                let first = (first_view + base) % tw;
+                if first + n <= tw {
+                    columns.push((first, n));
+                } else {
+                    columns.push((first, tw - first));
+                    columns.push((0, first + n - tw));
+                }
+            }
+            if new_rows > 0 {
+                let k = new_rows as u32;
+                self.ring_top = (self.ring_top + th - k) % th;
+                let end = self.ring_top + k;
+                if end <= th {
+                    lines.push((self.ring_top, k));
+                } else {
+                    lines.push((self.ring_top, th - self.ring_top));
+                    lines.push((0, end - th));
+                }
             }
         }
+        self.tex_col = col;
         self.last_wf_lines = lines.iter().map(|l| l.1).sum();
+        self.last_wf_columns = columns.iter().map(|c| c.1).sum();
 
-        let hi = p.view_start_hz as f32;
-        let lo = (p.view_start_hz - hi as f64) as f32;
+        // The texture is drawn on the column grid; the blit adds the fraction.
+        let grid_start = self.tex_origin_hz + col as f64 * px_hz;
+        let hi = grid_start as f32;
+        let lo = (grid_start - hi as f64) as f32;
         let decay = p.persistence_decay.clamp(0.0, 0.999);
         self.uniforms = Uniforms {
             spec_rect: p.spectrum_rect,
@@ -525,12 +568,12 @@ impl DisplayRenderer {
             misc: [p.line_width_px, p.time_s, 1.0, if p.persistence_on { 1.0 } else { 0.0 }],
             misc2: [if p.fill_on { 1.0 } else { 0.0 }, if p.peak_on { 1.0 } else { 0.0 }, p.glow, 1.0 - decay],
             persist: [pw, ph, 0, 0],
-            misc3: [decay, 1.0, p.wf_gamma, 0.0],
-            wf2: [self.ring_top, th, 0, 0],
+            misc3: [decay, 1.0, p.wf_gamma, frac],
+            wf2: [self.ring_top, th, base, tw],
         };
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
         let mut timed = false;
-        if !lines.is_empty()
+        if !(lines.is_empty() && columns.is_empty())
             && let Some(t) = &self.wf_tex
         {
             timed = true;
@@ -551,6 +594,10 @@ impl DisplayRenderer {
             pass.set_bind_group(0, &self.group0, &[]);
             for (start, count) in lines {
                 pass.set_scissor_rect(0, start, tw, count);
+                pass.draw(0..3, 0..1);
+            }
+            for (start, count) in columns {
+                pass.set_scissor_rect(start, 0, count, th);
                 pass.draw(0..3, 0..1);
             }
         }
@@ -591,5 +638,155 @@ impl DisplayRenderer {
         }
         pass.set_viewport(0.0, 0.0, target_size[0] as f32, target_size[1] as f32, 0.0, 1.0);
         pass.set_scissor_rect(0, 0, target_size[0], target_size[1]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: u32 = 300;
+    const SPEC_H: u32 = 40;
+    const WF_H: u32 = 80;
+    const SPAN: f64 = 300_000.0;
+
+    fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    }
+
+    fn params(start_hz: f64) -> DisplayParams {
+        DisplayParams {
+            spectrum_rect: [0.0, 0.0, W as f32, SPEC_H as f32],
+            waterfall_rect: [0.0, SPEC_H as f32, W as f32, WF_H as f32],
+            view_start_hz: start_hz,
+            view_span_hz: SPAN,
+            wf_floor_db: -120.0,
+            wf_range_db: 80.0,
+            wf_gamma: 1.0,
+            spec_top_db: 0.0,
+            spec_bottom_db: -120.0,
+            bg_top: [0.0; 4],
+            bg_bottom: [0.0; 4],
+            line: [1.0; 4],
+            fill: [1.0; 4],
+            peak: [1.0; 4],
+            line_width_px: 1.0,
+            glow: 0.0,
+            fill_on: false,
+            peak_on: false,
+            persistence_on: false,
+            persistence_decay: 0.5,
+            row_px: 1.0,
+            time_s: 0.0,
+        }
+    }
+
+    /// Rows of a 1 MHz band at 4096 bins, with features that move from row to row.
+    fn push_rows(r: &mut DisplayRenderer, queue: &wgpu::Queue, from: usize, to: usize) {
+        for row in from..to {
+            let bins: Vec<f32> = (0..4096).map(|i| -110.0 + ((i * 7 + row * 13) % 97) as f32 * 0.8).collect();
+            r.push_row(queue, 13_500_000.0, 1_000_000.0 / 4096.0, &bins);
+        }
+    }
+
+    /// One frame, read back as RGBA (waterfall area only).
+    fn frame(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut DisplayRenderer, p: &DisplayParams) -> Vec<u8> {
+        let size = [W, SPEC_H + WF_H];
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        r.prepare(device, queue, &mut encoder, p, None);
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            r.draw(&mut pass, size);
+        }
+        let bpr = (W * 4).div_ceil(256) * 256;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (bpr * size[1]) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: Some(size[1]) },
+            },
+            wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+        );
+        queue.submit([encoder.finish()]);
+        buffer.map_async(wgpu::MapMode::Read, .., |_| {});
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let data = buffer.get_mapped_range(..).unwrap();
+        let mut out = Vec::new();
+        for y in SPEC_H..SPEC_H + WF_H {
+            let s = (y * bpr) as usize;
+            out.extend_from_slice(&data[s..s + W as usize * 4]);
+        }
+        out
+    }
+
+    /// Panning draws only the uncovered columns, and the picture matches one drawn from scratch.
+    #[test]
+    fn a_pan_matches_a_full_redraw() {
+        let Some((device, queue)) = device() else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        let px_hz = SPAN / W as f64;
+        let start = 13_800_000.0;
+        let mut panned = DisplayRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm, 64 << 20);
+        push_rows(&mut panned, &queue, 0, 30);
+        frame(&device, &queue, &mut panned, &params(start));
+        assert_eq!(panned.full_redraws, 1);
+        // Pan both ways in whole columns, with rows arriving in between, across the ring's seam.
+        let mut at = start;
+        for (step, cols) in [37i32, -90, 250, -11, 5].into_iter().enumerate() {
+            at += cols as f64 * px_hz;
+            push_rows(&mut panned, &queue, 30 + step * 3, 33 + step * 3);
+            frame(&device, &queue, &mut panned, &params(at));
+            assert_eq!(panned.last_wf_columns, cols.unsigned_abs(), "step {step}");
+            assert_eq!(panned.last_wf_lines, 3);
+        }
+        assert_eq!(panned.full_redraws, 1, "panning must not redraw everything");
+        let shown = frame(&device, &queue, &mut panned, &params(at));
+
+        let mut fresh = DisplayRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm, 64 << 20);
+        push_rows(&mut fresh, &queue, 0, 45);
+        let expected = frame(&device, &queue, &mut fresh, &params(at));
+        let worst = shown.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(worst <= 1, "panned and fresh pictures differ by {worst}");
+
+        // A pan of part of a column blends neighbouring columns: close to a fresh picture.
+        let part = at + 0.5 * px_hz;
+        let shown = frame(&device, &queue, &mut panned, &params(part));
+        assert_eq!(panned.full_redraws, 1);
+        let expected = frame(&device, &queue, &mut fresh, &params(part));
+        let mean = shown.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / shown.len() as f64;
+        assert!(mean < 12.0, "half-column pan differs by {mean:.1} on average");
     }
 }

@@ -8,3 +8,6 @@ license.workspace = true
 egui-wgpu.workspace = true
 bytemuck.workspace = true
 half.workspace = true
+
+[dev-dependencies]
+pollster.workspace = true

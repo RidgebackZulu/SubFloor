@@ -350,8 +350,8 @@ impl App {
                 None => "GPU ms   (this GPU has no timestamp queries)".into(),
             },
             format!(
-                "REDRAWS  waterfall {} lines last frame, {} full   faceplate {}",
-                self.display.last_wf_lines, self.display.full_redraws, self.widgets.cache_redraws
+                "REDRAWS  waterfall {} lines + {} columns last frame, {} full   faceplate {}",
+                self.display.last_wf_lines, self.display.last_wf_columns, self.display.full_redraws, self.widgets.cache_redraws
             ),
             format!("SOURCE   {:.3} MS/s   load {:.0} %   dropped {}", st.samples_per_s / 1e6, st.source_load * 100.0, st.dropped_samples),
             format!("FFT      {} pt   {:.0}/s   frames dropped {}", self.settings.fft_size, st.ffts_per_s, st.dropped_frames),

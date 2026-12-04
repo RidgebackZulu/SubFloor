@@ -76,15 +76,24 @@ impl HwMonitor {
                 }
             }
         }
-        // On T2 Macs the fans are read through the Apple SMC (ACPI device APP0001), not hwmon.
-        if let Some(smc) = find_dir(Path::new("/sys/devices/pci0000:00"), "APP0001:00", 4) {
+        // On Macs the fans are read through the Apple SMC: on T2 machines the ACPI device APP0001
+        // (under the PCI tree, and linked from the ACPI bus), on older ones applesmc. A Radeon's own
+        // hwmon fan reads 0 on a MacBook, so the SMC's come first.
+        let mut smc_dirs: Vec<PathBuf> = Vec::new();
+        smc_dirs.extend(std::fs::canonicalize("/sys/bus/acpi/devices/APP0001:00").ok());
+        smc_dirs.extend(find_dir(Path::new("/sys/devices/pci0000:00"), "APP0001:00", 6));
+        smc_dirs.push(PathBuf::from("/sys/devices/platform/applesmc.768"));
+        let mut smc_fans = Vec::new();
+        for dir in smc_dirs {
             for i in 1..=4 {
-                let f = smc.join(format!("fan{i}_input"));
-                if f.exists() {
-                    fans.insert(0, f);
+                let f = dir.join(format!("fan{i}_input"));
+                if f.exists() && !smc_fans.contains(&f) {
+                    smc_fans.push(f);
                 }
             }
         }
+        smc_fans.append(&mut fans);
+        let fans = smc_fans;
         let throttle_start = read(Path::new(THROTTLE)).and_then(|n| n.parse().ok());
         Self { gpu, gpu_hwmon, cpu_hwmon, fans, throttle_start, last: None, line: String::new() }
     }

@@ -2268,6 +2268,7 @@ dependencies = [
  "bytemuck",
  "egui-wgpu",
  "half",
+ "pollster",
 ]
 
 [[package]]
