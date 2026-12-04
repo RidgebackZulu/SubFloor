@@ -181,7 +181,10 @@ fn main() {
         return;
     }
     let event_loop = EventLoop::new().unwrap_or_else(|e| fail(&format!("no display: {e}")));
-    event_loop.set_control_flow(ControlFlow::Poll);
+    // Sleep between events. Each frame asks for the next one, and the compositor paces them (on
+    // Wayland, by its frame callbacks). Polling instead spins a core flat out between frames,
+    // which on a laptop heats it until it throttles.
+    event_loop.set_control_flow(ControlFlow::Wait);
     let mut handler = Handler { settings: Some(settings), running: None };
     if let Err(e) = event_loop.run_app(&mut handler) {
         fail(&format!("{e}"));
@@ -250,11 +253,6 @@ impl ApplicationHandler for Handler {
         }
     }
 
-    fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
-        if let Some(r) = self.running.as_ref() {
-            r.window.request_redraw();
-        }
-    }
 }
 
 fn start(el: &ActiveEventLoop, settings: Settings) -> Result<Running, String> {
