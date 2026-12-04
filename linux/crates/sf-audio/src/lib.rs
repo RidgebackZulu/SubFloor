@@ -123,6 +123,8 @@ pub struct AudioStatus {
     /// Seconds since the server last took audio, when it has stopped taking it (its output device
     /// is not running).
     pub stalled_s: Option<f32>,
+    /// The server takes audio but plays it nowhere yet (no output device attached).
+    pub unattached: bool,
 }
 
 struct Shared {
@@ -135,6 +137,8 @@ struct Shared {
     /// Server latency, ms, as f32 bits (NaN: unknown).
     server_ms: AtomicU32,
     connecting: AtomicBool,
+    /// The server takes audio but no output device is attached to the stream.
+    unattached: AtomicBool,
     epoch: std::time::Instant,
     /// When the server last took a write, ms since `epoch`.
     last_write_ms: AtomicU64,
@@ -175,6 +179,7 @@ impl AudioOut {
             volume: AtomicU32::new(0.5f32.to_bits()),
             server_ms: AtomicU32::new(f32::NAN.to_bits()),
             connecting: AtomicBool::new(false),
+            unattached: AtomicBool::new(false),
             epoch: std::time::Instant::now(),
             last_write_ms: AtomicU64::new(0),
             stall_logged: AtomicBool::new(false),
@@ -230,6 +235,7 @@ impl AudioOut {
             server_ms: Some(f32::from_bits(self.shared.server_ms.load(Ordering::Relaxed))).filter(|v| v.is_finite()),
             connecting: self.shared.connecting.load(Ordering::Relaxed),
             stalled_s: self.shared.stalled_ms().map(|ms| ms as f32 / 1000.0),
+            unattached: self.shared.playing.load(Ordering::Relaxed) && self.shared.unattached.load(Ordering::Relaxed),
         }
     }
 }
@@ -260,11 +266,14 @@ fn run(s: Arc<Shared>) {
     let app = CString::new("SubFloor").unwrap();
     let stream = CString::new("Receiver").unwrap();
     let spec = SampleSpec { format: PA_SAMPLE_FLOAT32LE, rate: RATE, channels: 1 };
-    // 40 ms in the server: low enough to feel immediate when tuning. Never more than
-    // MAX_SERVER_MS: an unbounded buffer could fill with seconds of silence before playback starts.
+    // 40 ms in the server: low enough to feel immediate when tuning (SUBFLOOR_AUDIO_MS changes it,
+    // for output devices that want longer periods). The server may hold no more than MAX_SERVER_MS
+    // (or three buffers): an unbounded buffer could fill with silence before playback starts.
+    let buffer_ms = std::env::var("SUBFLOOR_AUDIO_MS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(40).clamp(10, 1000);
+    let bytes_per_ms = RATE as usize * 4 / 1000;
     let attr = BufferAttr {
-        maxlength: (RATE as usize * 4 * MAX_SERVER_MS / 1000) as u32,
-        tlength: (RATE as usize * 4 / 100 * 4) as u32,
+        maxlength: (bytes_per_ms * MAX_SERVER_MS.max(buffer_ms * 3)) as u32,
+        tlength: (bytes_per_ms * buffer_ms) as u32,
         prebuf: u32::MAX,
         minreq: u32::MAX,
         fragsize: u32::MAX,
@@ -298,7 +307,13 @@ fn run(s: Arc<Shared>) {
             std::thread::sleep(Duration::from_secs(2));
             continue;
         }
-        log(start, &format!("connected (the server took {:.2} s to accept the stream)", asked.elapsed().as_secs_f32()));
+        log(
+            start,
+            &format!(
+                "connected with a {buffer_ms} ms buffer (the server took {:.2} s to accept the stream)",
+                asked.elapsed().as_secs_f32()
+            ),
+        );
         *s.error.lock().unwrap() = None;
         s.playing.store(true, Ordering::Relaxed);
         let mut primed = false;
@@ -306,6 +321,9 @@ fn run(s: Arc<Shared>) {
         let mut high = 0;
         let mut logged_ms = f32::NAN;
         let mut logged_at = std::time::Instant::now();
+        // Latency 0 while the server takes audio: no output device is attached to the stream yet.
+        let mut unattached_since: Option<std::time::Instant> = None;
+        let mut unattached_logged = false;
         s.last_write_ms.store(s.now_ms(), Ordering::Relaxed);
         while !s.quit.load(Ordering::Relaxed) {
             {
@@ -358,6 +376,20 @@ fn run(s: Arc<Shared>) {
                 if us != u64::MAX {
                     let ms = us as f32 / 1000.0;
                     s.server_ms.store(ms.to_bits(), Ordering::Relaxed);
+                    if ms < 1.0 {
+                        let since = *unattached_since.get_or_insert_with(std::time::Instant::now);
+                        if !unattached_logged && since.elapsed() >= Duration::from_secs(2) {
+                            log(start, "the server is taking audio but playing it nowhere yet: no output device is attached to the stream");
+                            unattached_logged = true;
+                        }
+                        s.unattached.store(since.elapsed() >= Duration::from_secs(2), Ordering::Relaxed);
+                    } else if let Some(since) = unattached_since.take() {
+                        if unattached_logged {
+                            log(start, &format!("an output device was attached after {:.1} s", since.elapsed().as_secs_f32()));
+                        }
+                        unattached_logged = false;
+                        s.unattached.store(false, Ordering::Relaxed);
+                    }
                     // Logged when it moves a lot, at most every 5 s.
                     if logged_ms.is_nan() || ((ms - logged_ms).abs() >= 200.0 && logged_at.elapsed() >= Duration::from_secs(5)) {
                         log(start, &format!("the server's latency is {ms:.0} ms"));
@@ -377,6 +409,7 @@ fn run(s: Arc<Shared>) {
             }
         }
         s.playing.store(false, Ordering::Relaxed);
+        s.unattached.store(false, Ordering::Relaxed);
         s.server_ms.store(f32::NAN.to_bits(), Ordering::Relaxed);
         unsafe { (pulse.free)(handle) };
     }

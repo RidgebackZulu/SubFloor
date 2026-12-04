@@ -835,6 +835,7 @@ pub fn status(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Ra
         None if audio.stalled_s.is_some() => {
             format!("AUDIO: waiting for the sound device to play ({:.0} s)", audio.stalled_s.unwrap_or(0.0))
         }
+        None if audio.unattached => "AUDIO: waiting for PipeWire to connect an output device".into(),
         None if audio.playing => match audio.server_ms {
             Some(server) => format!("AUDIO {:.0} + {server:.0} ms", audio.buffered_ms),
             None => format!("AUDIO {:.0} ms", audio.buffered_ms),
