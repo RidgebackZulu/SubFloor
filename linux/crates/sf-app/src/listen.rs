@@ -126,7 +126,13 @@ pub struct Listener {
 }
 
 impl Listener {
-    pub fn spawn(config: ListenConfig, input: Rx<IqBlock>, play: bool) -> Self {
+    /// `modem`: where IQ goes for the decoders, and whether it is wanted.
+    pub fn spawn(
+        config: ListenConfig,
+        input: Rx<IqBlock>,
+        play: bool,
+        modem: (std::sync::mpsc::SyncSender<IqBlock>, Arc<AtomicBool>),
+    ) -> Self {
         let config = Arc::new(Mutex::new(config));
         let version = Arc::new(AtomicU64::new(1));
         let quit = Arc::new(AtomicBool::new(false));
@@ -147,6 +153,7 @@ impl Listener {
             hold: hold.clone(),
             audio_rec: audio_rec.clone(),
             iq_rec: iq_rec.clone(),
+            modem,
         };
         let thread = std::thread::Builder::new().name("sf-receiver".into()).spawn(move || run(shared, input)).expect("receiver thread");
         Self { config, version, quit, signal_db, squelch_open, audio, hold, audio_rec, iq_rec, thread: Some(thread) }
@@ -193,6 +200,7 @@ struct Shared {
     hold: Arc<AtomicBool>,
     audio_rec: Arc<Recorder>,
     iq_rec: Arc<Recorder>,
+    modem: (std::sync::mpsc::SyncSender<IqBlock>, Arc<AtomicBool>),
 }
 
 fn run(sh: Shared, input: Rx<IqBlock>) {
@@ -220,6 +228,10 @@ fn run(sh: Shared, input: Rx<IqBlock>) {
             sh.audio_rec.configure(current.rec.audio_setup());
         }
 
+        // The decoders take their own channel from the IQ.
+        if sh.modem.1.load(Ordering::Relaxed) {
+            let _ = sh.modem.0.try_send(block.clone());
+        }
         // IQ, as it came from the radio. A new sample rate ends an IQ recording (a file has one rate).
         if block.rate_hz != iq_rate {
             iq_rate = block.rate_hz;

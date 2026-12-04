@@ -15,6 +15,8 @@ use std::time::Instant;
 
 pub struct Radio {
     demo: Arc<DemoControl>,
+    /// The digital-mode decoders.
+    pub modem: crate::modem::Modem,
     /// An IQ recording playing as the source.
     pub playback: Option<crate::playback::IqPlayback>,
     /// An audio recording playing through the speakers.
@@ -73,10 +75,13 @@ impl Radio {
         let (rx_tx, rx_rx) = sync_channel::<IqBlock>(32);
         // Headless runs are silent, unless a test asks for sound (SUBFLOOR_HEADLESS_AUDIO).
         let play = std::env::var("SUBFLOOR_MUTE").is_err() && (!headless || std::env::var("SUBFLOOR_HEADLESS_AUDIO").is_ok());
-        let listener = Listener::spawn(ListenConfig::from(settings), rx_rx, play);
+        let modem = crate::modem::Modem::spawn();
+        let listener = Listener::spawn(ListenConfig::from(settings), rx_rx, play, (modem.input.clone(), modem.on.clone()));
+        *demo.digital.lock().unwrap() = Some(demo_messages());
         let threads = vec![demo::spawn(demo.clone(), iq_tx.clone()), analyzer::spawn(analyzer.clone(), iq_rx, frame_tx, Some(rx_tx))];
         let mut radio = Self {
             demo,
+            modem,
             playback: None,
             player: None,
             listener,
@@ -114,6 +119,7 @@ impl Radio {
         self.demo.if_bandwidth_hz.set((s.if_bandwidth_khz as f64 * 1e3).min(rate));
         self.demo.gain_db.set(self.gain_db(s));
         self.analyzer.set(analyzer_config(s));
+        self.modem.set(crate::modem::ModemConfig { mode: s.decoder, dial_hz: s.decoder_dial() });
         let mut lc = ListenConfig::from(s);
         lc.hw = format!("SDRplay {}", self.model().name());
         self.listener.set(lc);
@@ -400,5 +406,36 @@ fn analyzer_config(s: &Settings) -> AnalyzerConfig {
         trace_fps: 60.0,
         rows_per_sec: s.rows_per_sec.clamp(2.0, 200.0),
         averaging: s.averaging as f32,
+    }
+}
+
+/// Real FT8 and WSPR messages for the demo band's digital signals, so the decoders have something to
+/// read without a radio.
+fn demo_messages() -> sf_dsp::demo::Digital {
+    let ft8 = [
+        "CQ W1AW FN31",
+        "CQ DX JA1XYZ PM95",
+        "K1ABC G3PLX IO91",
+        "G3PLX K1ABC -12",
+        "K1ABC G3PLX R-08",
+        "G3PLX K1ABC RR73",
+        "CQ VK2ABC QF56",
+        "OH2XX DL1ABC JO62",
+        "CQ PY2XYZ GG66",
+        "W9ABC N0XYZ EN52",
+        "CQ EA8XYZ IL18",
+        "ZL1XY VK3ABC -05",
+    ];
+    let wspr = [
+        ("K1ABC", "FN42", 37),
+        ("G4JNT", "IO90", 30),
+        ("W1AW", "FN31", 23),
+        ("LZ0DLS", "KN12", 10),
+        ("JA1XYZ", "PM95", 33),
+        ("VK2ABC", "QF56", 37),
+    ];
+    sf_dsp::demo::Digital {
+        ft8: ft8.iter().filter_map(|m| sf_modem::ft8::tones(m).map(|t| t.to_vec())).collect(),
+        wspr: wspr.iter().filter_map(|(c, g, p)| sf_modem::wspr::codec::channel_symbols(c, g, *p).map(|s| s.to_vec())).collect(),
     }
 }

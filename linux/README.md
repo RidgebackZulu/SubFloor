@@ -4,8 +4,8 @@ The ground-up Linux version of SubFloor: Rust, drawn entirely on the GPU (Vulkan
 native Wayland window made for Omarchy. The plan and its milestones are in
 [docs/linux-native-plan.md](../docs/linux-native-plan.md).
 
-**Milestones M0–M4 are done: the display, the front panel, the RSP, listening, the display's
-overlays (band plan, bookmarks, time marks), and recording.** Without an RSP, a built-in demo band stands in: a realistic slice of
+**Milestones M0–M5 are done: the display, the front panel, the RSP, listening, the display's
+overlays (band plan, bookmarks, time marks), recording, and the digital-mode decoders.** Without an RSP, a built-in demo band stands in: a realistic slice of
 9–19 MHz HF, generated as IQ.
 
 ## Install on Omarchy
@@ -184,6 +184,35 @@ history, so a recording can begin before you pressed the button.
   read from an `auxi` chunk or an `…_14074000Hz_…` name, and SigMF (`ci16_le`, `cf32_le`, `ci8`,
   `cu8`).
 
+## Decoders: FT8, WSPR, CW, PSK31
+
+Open the decoder with **DECODE** at the top right of the spectrum, or **D**, and pick a mode.
+
+**What the decoder hears:**
+- It reads its own 12 kHz USB channel covering 300–3300 Hz above the VFO. In CW mode that's above
+  the VFO less the CW pitch.
+- That channel is taken from the IQ independently, so what you listen to doesn't matter.
+- The box shows as a tinted band on the spectrum.
+
+**The modes:**
+- **FT8:** tune USB to 14.074 MHz, or any FT8 frequency. Every UTC 15-second slot is decoded when
+  it ends.
+  - SubFloor's decoder is ported from the Mac app, with ft8_lib for the error correction. It
+    decodes down to about −20 dB.
+  - Messages appear beside their signals on the waterfall when you're zoomed in (CQs in green), and
+    in the panel with SNR, time offset and audio frequency, plus a filter.
+- **WSPR:** tune USB to the WSPR dial (14.0956, 7.0386 MHz…). The two-minute slots on even
+  minutes are decoded to about −26 dB, with up to three subtraction passes.
+- **CW and PSK31:** every signal found in the box (up to 8) gets its own decoder with its own AFC.
+  - The newest text shows beside the signal on the spectrum; the panel shows the full text.
+  - CW handles 5–40 WPM and works down to about −8 dB.
+  - PSK31 detects BPSK and QPSK by itself, in either phase sense, and works down to about −10 dB.
+
+Every decode is appended to `~/.local/share/subfloor/decodes.log`. The demo band sends real FT8
+and WSPR messages in UTC-aligned slots, and a CW beacon at 14.030 MHz, so you can try the decoders
+without a radio. RTTY is not decoded yet, as in the Mac app, and auto-ID (naming a signal's mode by
+itself) comes next.
+
 ## Using it
 
 | | |
@@ -198,7 +227,7 @@ history, so a recording can begin before you pressed the button.
 | Click a bookmark flag | tune it |
 | Knobs | drag up/down (Shift: fine), wheel, double-click to reset |
 | Frequency digits | wheel or drag a digit; click to type (`14.074`, `7074k`, `+5k`) |
-| Keys | Space run/stop · ←/→ step · ↑/↓ ten steps · , and . half a span · F frequency · M mode · [ ] bandwidth · −/= volume · U mute · Q squelch · N noise reduction · Z/X/0 zoom · P peak · V persistence · A auto levels · B bookmark · K bookmarks · L band plan · T time marks · R record audio · Shift+R record IQ · O recordings · I stats · ? keys |
+| Keys | Space run/stop · ←/→ step · ↑/↓ ten steps · , and . half a span · F frequency · M mode · [ ] bandwidth · −/= volume · U mute · Q squelch · N noise reduction · Z/X/0 zoom · P peak · V persistence · A auto levels · B bookmark · K bookmarks · L band plan · T time marks · R record audio · Shift+R record IQ · O recordings · D decoder · I stats · ? keys |
 | Status strip | click **STATS** or **KEYS** (no function keys needed on a MacBook) |
 
 Settings are saved in `~/.config/subfloor/native.toml`.
@@ -224,6 +253,12 @@ cargo run --release -- --screenshot shot.png --seconds 6 --event 2:click:640,330
 The crates:
 
 - `sf-dsp`: the demo band, the RSP's tables, the spectrum analyzer and the receiver (`rx/`).
+- `sf-modem`: the decoders, ported from the Mac app:
+  - FT8, with the vendored ft8_lib in `Sources/CFT8` built by `cc`;
+  - WSPR (codec, Fano decoder, demodulator);
+  - CW (Viterbi keying segmentation);
+  - PSK31 (BPSK and QPSK);
+  - the modem channel and the slot and streaming engine.
 - `sf-record`: the recorders (pre-roll ring, writer thread, auto trigger), WAV, FLAC (its own
   encoder) and SigMF writers, and the readers for playback.
 - `sf-audio`: audio out through libpulse-simple, loaded when SubFloor starts, with a jitter

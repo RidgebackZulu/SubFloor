@@ -30,6 +30,17 @@ pub struct DemoControl {
     pub generated_samples: AtomicU64,
     /// Generation time as a fraction of real time (×1000).
     pub load_permille: AtomicU64,
+    /// Real FT8 and WSPR transmissions for the demo's digital signals (tone sequences), handed in by
+    /// the app (the encoders live above this crate). Taken by the demo thread.
+    pub digital: std::sync::Mutex<Option<Digital>>,
+}
+
+/// Tone sequences for the demo's FT8 (79 tones, 0–7) and WSPR (162 symbols, 0–3) signals. With
+/// them, those signals send real messages in UTC-aligned slots, so the decoders can read them.
+#[derive(Clone, Debug, Default)]
+pub struct Digital {
+    pub ft8: Vec<Vec<u8>>,
+    pub wspr: Vec<Vec<u8>>,
 }
 
 impl DemoControl {
@@ -44,6 +55,7 @@ impl DemoControl {
             dropped_samples: AtomicU64::new(0),
             generated_samples: AtomicU64::new(0),
             load_permille: AtomicU64::new(0),
+            digital: std::sync::Mutex::new(None),
         })
     }
 }
@@ -57,6 +69,13 @@ pub fn spawn(control: Arc<DemoControl>, out: SyncSender<IqBlock>) -> std::thread
             let mut deadline = Instant::now();
             let mut t = 0.0f64;
             while !control.quit.load(Ordering::Relaxed) {
+                if let Ok(mut d) = control.digital.try_lock()
+                    && let Some(digital) = d.take()
+                {
+                    // The stream clock against UTC, so slots line up with real time.
+                    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+                    band.set_digital(digital, unix - t);
+                }
                 if !control.running.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(20));
                     deadline = Instant::now();
@@ -148,6 +167,10 @@ enum Kind {
         length_s: f64,
         duty: f64,
         seed: u64,
+        /// Real tone sequences to send (one per period, chosen by the period), else random tones.
+        messages: Option<std::sync::Arc<Vec<Vec<u8>>>>,
+        /// Added to the stream time for the period's timing (UTC alignment).
+        clock: f64,
     },
     /// PSK31: phase reversals with a cosine amplitude shape. `sign` is the carrier's sign entering
     /// symbol `symbol`.
@@ -284,10 +307,12 @@ impl Signal {
                 });
                 self.phase = (self.phase + step * n as f64).rem_euclid(TAU);
             }
-            Kind::Fsk { tones, spacing, baud, period_s, start_s, length_s, duty, seed } => {
+            Kind::Fsk { tones, spacing, baud, period_s, start_s, length_s, duty, seed, messages, clock } => {
                 // Split the block at symbol boundaries; the phase is carried exactly across them.
-                let (tones, spacing, baud, period_s, start_s, length_s, duty, seed) =
-                    (*tones, *spacing, *baud, *period_s, *start_s, *length_s, *duty, *seed);
+                let (tones, spacing, baud, period_s, start_s, length_s, duty, seed, clock) =
+                    (*tones, *spacing, *baud, *period_s, *start_s, *length_s, *duty, *seed, *clock);
+                let messages = messages.clone();
+                let t0 = t0 + clock;
                 let mut k = 0usize;
                 let mut phase = self.phase;
                 while k < n {
@@ -307,7 +332,13 @@ impl Signal {
                     let end = (((next_t - t0) * rate).ceil() as usize).clamp(k + 1, n);
                     if transmitting {
                         let sym = (into * baud).floor() as u64;
-                        let tone = hash(seed ^ (period as u64).wrapping_mul(1_000_003) ^ sym) % tones as u64;
+                        let tone = match &messages {
+                            Some(m) if !m.is_empty() => {
+                                let msg = &m[(hash(seed ^ period as u64) % m.len() as u64) as usize];
+                                *msg.get(sym as usize).unwrap_or(&0) as u64
+                            }
+                            _ => hash(seed ^ (period as u64).wrapping_mul(1_000_003) ^ sym) % tones as u64,
+                        };
                         let w = step + TAU * (tone as f64 * spacing) / rate;
                         // 5 ms ramps at the start and end of a transmission.
                         let ramp = |tt: f64| -> f32 {
@@ -758,6 +789,8 @@ impl DemoBand {
                 length_s: 79.0 / 6.25,
                 duty: rng.range(0.5, 1.0),
                 seed: rng.next(),
+                messages: None,
+                clock: 0.0,
             };
             let mut sig = Signal::new(14_074_000.0 + audio, rng.range(-110.0, -70.0), kind, &mut rng);
             sig.qsb_depth = rng.range(0.0, 0.3);
@@ -774,6 +807,8 @@ impl DemoBand {
                 length_s: rng.range(8.0, 18.0),
                 duty: 1.0,
                 seed: rng.next(),
+                messages: None,
+                clock: 0.0,
             };
             s.push(Signal::new(14_080_000.0 + rng.range(0.0, 9_000.0), rng.range(-90.0, -60.0), kind, &mut rng));
         }
@@ -788,8 +823,12 @@ impl DemoBand {
                 length_s: 162.0 / 1.4648,
                 duty: rng.range(0.3, 0.8),
                 seed: rng.next(),
+                messages: None,
+                clock: 0.0,
             };
-            s.push(Signal::new(14_097_000.0 + 1_400.0 + rng.range(0.0, 200.0), rng.range(-115.0, -95.0), kind, &mut rng));
+            // Tone 0 here: the centre (as WSPR reports it) is 1.5 tones up, in the 1400–1600 Hz
+            // sub-band above the 14.0956 MHz dial.
+            s.push(Signal::new(14_095_600.0 + 1_400.0 + rng.range(5.0, 195.0) - 1.5 * 1.4648, rng.range(-115.0, -95.0), kind, &mut rng));
         }
         // SSB phone, 14.150–14.350.
         for _ in 0..12 {
@@ -839,6 +878,23 @@ impl DemoBand {
     }
 
     /// One block of `count` samples starting at stream time `t0`.
+    /// Has the FT8-like (8-tone) and WSPR-like (4-tone) signals send these real messages, their slots
+    /// timed by stream time + `clock` (UTC).
+    pub fn set_digital(&mut self, digital: Digital, clock: f64) {
+        let ft8 = std::sync::Arc::new(digital.ft8);
+        let wspr = std::sync::Arc::new(digital.wspr);
+        for sig in self.signals.iter_mut() {
+            if let Kind::Fsk { tones, messages, clock: c, .. } = &mut sig.kind {
+                match *tones {
+                    8 => *messages = Some(ft8.clone()),
+                    4 => *messages = Some(wspr.clone()),
+                    _ => continue,
+                }
+                *c = clock;
+            }
+        }
+    }
+
     pub fn block(&mut self, t0: f64, count: usize, rate: f64, center: f64, gain_db: f64, if_bw: f64) -> IqBlock {
         let gain = 10f64.powf(gain_db / 20.0) as f32;
         let mut out = vec![C32::new(0.0, 0.0); count];

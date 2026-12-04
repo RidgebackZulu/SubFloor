@@ -28,6 +28,8 @@ pub struct Overlays<'a> {
     pub list_open: &'a mut bool,
     /// The recordings browser is open.
     pub files_open: &'a mut bool,
+    /// The decoder panel is open.
+    pub decoder_open: &'a mut bool,
 }
 
 /// The band plan strip's height, points.
@@ -458,6 +460,22 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
     if let Some(strip) = strip {
         draw_band_strip(&painter, skin, ov.plan, region, strip, spec, vstart, vspan);
     }
+    // The decoder's box, and what it found.
+    if let Some(mode) = s.decoder {
+        draw_decoder(
+            &painter,
+            skin,
+            radio,
+            s,
+            mode,
+            ov.row_times,
+            spec,
+            wf,
+            strip.map(|r| r.top()).unwrap_or(spec.bottom()),
+            vstart,
+            vspan,
+        );
+    }
     // UTC time marks down the left of the waterfall.
     if s.show_times {
         draw_time_marks(&painter, skin, wf, ov.row_times);
@@ -476,7 +494,9 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
     let mut x = spec.right() - 8.0;
     let mut list_open = *ov.list_open;
     let mut files_open = *ov.files_open;
-    let pills: [(&str, &mut bool, &str); 5] = [
+    let mut decoder_open = *ov.decoder_open;
+    let pills: [(&str, &mut bool, &str); 6] = [
+        ("DECODE", &mut decoder_open, "the digital-mode decoder (D)"),
         ("FILES", &mut files_open, "recordings (O)"),
         ("LIST", &mut list_open, "the bookmarks list (K)"),
         ("UTC", &mut s.show_times, "time marks down the waterfall (T)"),
@@ -489,15 +509,22 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
             *changed = true;
         }
     }
-    // One panel at a time.
+    // One panel at a time: the one just opened wins.
     if files_open && !*ov.files_open {
         list_open = false;
+        decoder_open = false;
     }
     if list_open && !*ov.list_open {
+        files_open = false;
+        decoder_open = false;
+    }
+    if decoder_open && !*ov.decoder_open {
+        list_open = false;
         files_open = false;
     }
     *ov.list_open = list_open;
     *ov.files_open = files_open;
+    *ov.decoder_open = decoder_open;
     if s.view.is_some() {
         let full = span(s);
         painter.text(
@@ -851,5 +878,115 @@ fn draw_badges(painter: &egui::Painter, skin: &Skin, radio: &Radio, s: &Settings
     }
     if radio.player.is_some() {
         badge("▶ PLAYING A RECORDING (RADIO HELD)".into(), pal.yellow, false);
+    }
+}
+
+/// The decoder's box (300–3300 Hz above its dial) on the display; FT8 and WSPR messages beside their
+/// signals on the waterfall, at the end of their transmissions; CW and PSK31 signals marked on the
+/// spectrum with their newest text.
+#[allow(clippy::too_many_arguments)]
+fn draw_decoder(
+    painter: &egui::Painter,
+    skin: &Skin,
+    radio: &Radio,
+    s: &Settings,
+    mode: sf_modem::ModeId,
+    times: &VecDeque<f64>,
+    spec: Rect,
+    wf: Rect,
+    spec_bottom: f32,
+    vstart: f64,
+    vspan: f64,
+) {
+    let pal = &skin.pal;
+    let x_of = |hz: f64| spec.left() + ((hz - vstart) / vspan) as f32 * spec.width();
+    let dial = s.decoder_dial();
+    let (x0, x1) = (x_of(dial + 300.0), x_of(dial + 3_300.0));
+    if x1 < spec.left() || x0 > spec.right() {
+        return;
+    }
+    let colour = pal.yellow;
+    let bx = Rect::from_x_y_ranges(x0.max(spec.left())..=x1.min(spec.right()), spec.top()..=spec_bottom);
+    painter.rect_filled(bx, CornerRadius::ZERO, c32a(colour, 0.05));
+    for x in [x0, x1] {
+        if x >= spec.left() && x <= spec.right() {
+            painter.line_segment([pos2(x, spec.top()), pos2(x, wf.bottom())], Stroke::new(1.0, c32a(colour, 0.35)));
+        }
+    }
+    let font = egui::FontId::new(8.5, egui::FontFamily::Name("label".into()));
+    painter.text(pos2(bx.left() + 3.0, spec_bottom - 3.0), Align2::LEFT_BOTTOM, mode.label(), font, c32a(colour, 0.9));
+    // Too narrow on screen to label anything legibly.
+    if x1 - x0 < 140.0 {
+        return;
+    }
+    let view = radio.modem.view.lock().unwrap();
+    let mono = egui::FontId::monospace(9.5);
+    let mut taken: Vec<Rect> = Vec::new();
+    let mut place = |r: Rect| -> Option<Rect> {
+        let mut r = r;
+        for _ in 0..6 {
+            if !taken.iter().any(|t| t.intersects(r)) {
+                taken.push(r);
+                return Some(r);
+            }
+            r = r.translate(vec2(0.0, r.height() + 1.0));
+        }
+        None
+    };
+    if mode.is_slot_mode() {
+        // Each transmission ends 13.14 s (FT8) or 111.6 s (WSPR) into its slot; the label sits there.
+        let (end, centre) = if mode == sf_modem::ModeId::Ft8 { (0.5 + 12.64, 3.5 * 6.25) } else { (1.0 + 110.6, 0.0) };
+        let n = times.len();
+        for h in view.heard.iter().rev().filter(|h| h.decode.mode == mode).take(150) {
+            let t = h.decode.slot_start + end + h.decode.time_offset;
+            let idx = times.partition_point(|x| *x <= t);
+            if idx == 0 || idx >= n {
+                continue;
+            }
+            let y = wf.top() + (n - idx) as f32 / skin.ppp;
+            if y > wf.bottom() - 10.0 {
+                continue;
+            }
+            let x = x_of(h.dial_hz + h.decode.frequency_hz + centre);
+            if x < spec.left() || x > spec.right() - 20.0 {
+                continue;
+            }
+            let cq = h.decode.message.starts_with("CQ ");
+            let c = if cq { pal.green } else { pal.display_text };
+            let galley = painter.layout_no_wrap(h.decode.message.clone(), mono.clone(), c32(c));
+            let Some(r) = place(Rect::from_min_size(pos2(x + 3.0, y - galley.size().y), galley.size()).expand2(vec2(2.0, 0.5))) else {
+                continue;
+            };
+            painter.rect_filled(r, CornerRadius::same(2), c32a(pal.display_bottom, 0.72));
+            painter.line_segment([pos2(x, r.center().y - 3.0), pos2(x, r.center().y + 3.0)], Stroke::new(1.5, c32a(c, 0.9)));
+            painter.galley(r.min + vec2(2.0, 0.5), galley, c32(c));
+        }
+    } else {
+        // Followed signals: a tick at the bottom of the spectrum, the newest text beside it.
+        for &(id, rf, _snr, decoding) in &view.tracks {
+            let x = x_of(rf);
+            if x < spec.left() || x > spec.right() {
+                continue;
+            }
+            let c = if decoding { pal.yellow } else { pal.display_text };
+            painter.line_segment(
+                [pos2(x, spec_bottom - 10.0), pos2(x, spec_bottom)],
+                Stroke::new(2.0, c32a(c, if decoding { 0.9 } else { 0.4 })),
+            );
+            let Some(st) = view.streams.iter().find(|st| st.track == id) else { continue };
+            let tail: String = st.text.replace('\n', " ").chars().rev().take(26).collect::<Vec<_>>().into_iter().rev().collect();
+            let tail = tail.trim().to_string();
+            if tail.is_empty() {
+                continue;
+            }
+            let galley = painter.layout_no_wrap(tail, mono.clone(), c32(pal.display_text));
+            let Some(r) =
+                place(Rect::from_min_size(pos2(x + 3.0, spec_bottom - 24.0 - galley.size().y), galley.size()).expand2(vec2(2.0, 0.5)))
+            else {
+                continue;
+            };
+            painter.rect_filled(r, CornerRadius::same(2), c32a(pal.display_bottom, 0.75));
+            painter.galley(r.min + vec2(2.0, 0.5), galley, c32(pal.display_text));
+        }
     }
 }

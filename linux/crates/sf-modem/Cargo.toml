@@ -1,0 +1,14 @@
+[package]
+name = "sf-modem"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Digital-mode decoders: FT8 (with the vendored ft8_lib), WSPR, CW, PSK31 and RTTY"
+
+[dependencies]
+rustfft.workspace = true
+sf-dsp = { path = "../sf-dsp" }
+serde.workspace = true
+
+[build-dependencies]
+cc.workspace = true

@@ -65,6 +65,7 @@ pub struct App {
     row_times: std::collections::VecDeque<f64>,
     show_list: bool,
     show_files: bool,
+    show_decoder: bool,
     /// The radio's tuning while a file plays as the source (restored afterwards, and what is saved).
     stash: Option<Tuning>,
     /// Why a recording could not be played.
@@ -153,6 +154,7 @@ impl App {
             row_times: std::collections::VecDeque::new(),
             show_list: false,
             show_files: false,
+            show_decoder: false,
             stash: None,
             notice: None,
         };
@@ -233,6 +235,7 @@ impl App {
         let mut show_help = self.show_help;
         let mut show_list = self.show_list;
         let mut show_files = self.show_files;
+        let mut show_decoder = self.show_decoder;
         let mut actions: Vec<ui::recordings::Action> = Vec::new();
         let notice = self.notice.clone();
         let plan = &self.plan;
@@ -241,12 +244,13 @@ impl App {
         let full = self.ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
             let mut add_bookmark = false;
-            let mut panels = Panels { help: &mut show_help, list: &mut show_list, files: &mut show_files };
+            let mut panels = Panels { help: &mut show_help, list: &mut show_list, files: &mut show_files, decoder: &mut show_decoder };
             keyboard(&ctx, settings, radio, &mut changed, &mut panels, &mut add_bookmark);
             if add_bookmark {
                 ui::bookmarks::add_here(&ctx, settings, bookmarks, plan);
                 show_list = true;
                 show_files = false;
+                show_decoder = false;
             }
             let screen = ui.max_rect();
             let top = Rect::from_min_size(screen.min, vec2(screen.width(), panel::TOP_H));
@@ -261,19 +265,29 @@ impl App {
             let list_rect = ui::bookmarks::rect(disp);
             let transport_rect = ui::recordings::transport_rect(disp);
             let mut covered = Vec::new();
-            if show_list || show_files {
+            if show_list || show_files || show_decoder {
                 covered.push(list_rect);
             }
             if radio.playback.is_some() {
                 covered.push(transport_rect);
             }
-            let mut ov = display::Overlays { plan, bookmarks, row_times, covered, list_open: &mut show_list, files_open: &mut show_files };
+            let mut ov = display::Overlays {
+                plan,
+                bookmarks,
+                row_times,
+                covered,
+                list_open: &mut show_list,
+                files_open: &mut show_files,
+                decoder_open: &mut show_decoder,
+            };
             out = Some(display::show(ui, &mut skin, disp, settings, radio, &mut ov, &mut changed));
             if radio.playback.is_some() {
                 ui::recordings::transport(ui, &skin, transport_rect, radio, &mut actions);
             }
             if show_list {
                 ui::bookmarks::panel(ui, &skin, list_rect, settings, bookmarks, plan, &mut show_list, &mut changed);
+            } else if show_decoder {
+                ui::decoder::panel(ui, &skin, list_rect, settings, radio, &mut show_decoder, &mut changed);
             } else if show_files {
                 ui::recordings::panel(ui, &skin, list_rect, settings, radio, &mut show_files, &mut actions, &mut changed);
                 if let Some(n) = &notice {
@@ -291,6 +305,7 @@ impl App {
         self.show_help = show_help;
         self.show_list = show_list;
         self.show_files = show_files;
+        self.show_decoder = show_decoder;
         let out = out.expect("display laid out");
         for a in actions {
             self.act(a);
@@ -523,6 +538,7 @@ struct Panels<'a> {
     help: &'a mut bool,
     list: &'a mut bool,
     files: &'a mut bool,
+    decoder: &'a mut bool,
 }
 
 /// Keys that work anywhere except while typing.
@@ -596,10 +612,17 @@ fn keyboard(
             Key::K => {
                 *panels.list = !*panels.list;
                 *panels.files = false;
+                *panels.decoder = false;
             }
             Key::O => {
                 *panels.files = !*panels.files;
                 *panels.list = false;
+                *panels.decoder = false;
+            }
+            Key::D => {
+                *panels.decoder = !*panels.decoder;
+                *panels.list = false;
+                *panels.files = false;
             }
             Key::R if shift => panel::toggle_iq_recording(radio),
             Key::R => panel::toggle_audio_recording(radio),
@@ -609,6 +632,7 @@ fn keyboard(
                 *panels.help = false;
                 *panels.list = false;
                 *panels.files = false;
+                *panels.decoder = false;
             }
             _ => c = false,
         }
@@ -643,6 +667,7 @@ fn help_overlay(ui: &egui::Ui, skin: &Skin, disp: Rect) {
         ("P V A", "peak hold / persistence / auto levels"),
         ("B K", "bookmark the VFO / the bookmarks list"),
         ("R ⇧R O", "record audio / record IQ / recordings"),
+        ("D", "the digital-mode decoder (FT8, WSPR, CW, PSK31)"),
         ("L T", "band plan / UTC time marks"),
         ("I", "performance figures (or click STATS below)"),
         ("Click", "tune;  wheel tunes, Ctrl+wheel zooms"),

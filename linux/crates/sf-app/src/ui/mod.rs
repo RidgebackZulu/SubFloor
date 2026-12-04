@@ -3,6 +3,7 @@
 
 pub mod bookmarks;
 pub mod controls;
+pub mod decoder;
 pub mod display;
 pub mod freq;
 pub mod panel;

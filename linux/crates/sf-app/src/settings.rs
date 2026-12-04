@@ -207,6 +207,8 @@ pub struct Settings {
     /// Record audio whenever the squelch opens.
     pub auto_record: bool,
     pub auto_timing: AutoTiming,
+    /// The digital-mode decoder (None: off).
+    pub decoder: Option<sf_modem::ModeId>,
 }
 
 impl Default for Settings {
@@ -277,11 +279,18 @@ impl Default for Settings {
             rec_iq_memory_mb: 1024,
             auto_record: false,
             auto_timing: AutoTiming::default(),
+            decoder: None,
         }
     }
 }
 
 impl Settings {
+    /// The decoder's USB dial: the VFO, or in CW mode the VFO less the pitch (so a signal tuned in CW
+    /// sits at the pitch in the decoder's audio).
+    pub fn decoder_dial(&self) -> f64 {
+        if self.mode == Mode::Cw { self.vfo_hz - self.cw_pitch } else { self.vfo_hz }
+    }
+
     /// The recordings folder.
     pub fn rec_folder(&self) -> std::path::PathBuf {
         self.rec_folder

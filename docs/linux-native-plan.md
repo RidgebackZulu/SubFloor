@@ -32,7 +32,14 @@ practice. The Mac app is not affected.
     WAV with an auxi chunk, or SigMF.
   - A recordings browser with in-app audio playback, and IQ files as a source with pause, seek,
     loop and speed.
-- **Next is M5:** decoders (CW, PSK31, RTTY, FT8, WSPR).
+- **M5 is built:**
+  - FT8 (ft8_lib plus the Mac's coherent demodulator), WSPR, CW and PSK31 (BPSK and QPSK), each
+    ported from the Mac app with its tests.
+  - A modem channel independent of the speakers, UTC slot decoding, and per-signal streaming
+    decoders.
+  - A decoder panel, labels on the waterfall and spectrum, and a decode log.
+  - RTTY stays identify-only, as in the Mac app.
+- **Next:** auto-ID (porting the Mac's SignalClassifier), then M6 integration.
 
 ## 1. Why rewrite, and what "done" looks like
 

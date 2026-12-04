@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sf-dsp", "crates/sf-gfx", "crates/sf-sdrplay", "crates/sf-audio", "crates/sf-app", "crates/sf-record"]
+members = ["crates/sf-dsp", "crates/sf-gfx", "crates/sf-sdrplay", "crates/sf-audio", "crates/sf-app", "crates/sf-record", "crates/sf-modem"]
 
 [workspace.package]
 version = "0.1.0"
@@ -23,6 +23,7 @@ serde_json = "1"
 log = "0.4"
 libloading = "0.9"
 claxon = "0.4"
+cc = "1"
 
 [profile.release]
 opt-level = 3

@@ -2269,6 +2269,7 @@ dependencies = [
  "sf-audio",
  "sf-dsp",
  "sf-gfx",
+ "sf-modem",
  "sf-record",
  "sf-sdrplay",
  "toml",
@@ -2296,6 +2297,16 @@ dependencies = [
  "egui-wgpu",
  "half",
  "pollster",
+]
+
+[[package]]
+name = "sf-modem"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "rustfft",
+ "serde",
+ "sf-dsp",
 ]
 
 [[package]]

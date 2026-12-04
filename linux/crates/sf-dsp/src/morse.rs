@@ -40,7 +40,21 @@ const TABLE: &[(char, &str)] = &[
     ('/', "-..-."),
     ('?', "..--.."),
     ('=', "-...-"),
+    ('.', ".-.-.-"),
+    (',', "--..--"),
+    ('+', ".-.-."),
+    ('-', "-....-"),
 ];
+
+/// The character a dot-dash pattern stands for.
+pub fn decode(symbol: &str) -> Option<char> {
+    TABLE.iter().find(|(_, code)| *code == symbol).map(|(c, _)| *c)
+}
+
+/// The dot-dash pattern of a character.
+pub fn code(c: char) -> Option<&'static str> {
+    TABLE.iter().find(|(k, _)| *k == c.to_ascii_uppercase()).map(|(_, code)| *code)
+}
 
 /// The key state of each Morse unit (one dot length) for `text`, PARIS timing, followed by a
 /// pause of `tail` units before it repeats.

@@ -6,6 +6,7 @@ mod bookmarks;
 mod gpu;
 mod hw;
 mod listen;
+mod modem;
 mod playback;
 mod radio;
 mod settings;
