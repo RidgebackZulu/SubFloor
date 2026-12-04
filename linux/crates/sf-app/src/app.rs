@@ -1,0 +1,459 @@
+//! One SubFloor window: the settings, the radio, the theme, and each frame's layout and drawing.
+
+use crate::radio::Radio;
+use crate::settings::{Mode, Settings};
+use crate::theme::Theme;
+use crate::ui::{self, Palette, Skin, c32, c32a, display, panel, rgba};
+use egui::{Align2, Id, Key, Rect, pos2, vec2};
+use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
+use sf_gfx::colormap::Colormap;
+use sf_gfx::display::{DisplayParams, DisplayRenderer};
+use sf_gfx::wgpu;
+use sf_gfx::widgets::WidgetRenderer;
+use std::time::{Duration, Instant};
+
+pub struct Gfx {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub format: wgpu::TextureFormat,
+    pub adapter: String,
+    pub discrete: bool,
+}
+
+pub struct App {
+    pub settings: Settings,
+    pub radio: Radio,
+    pub ctx: egui::Context,
+    theme: Theme,
+    theme_fingerprint: String,
+    theme_checked: Instant,
+    pal: Palette,
+    egui_renderer: Renderer,
+    widgets: WidgetRenderer,
+    display: DisplayRenderer,
+    colormap: String,
+    fft_size: usize,
+    last_tuning: (f64, f64),
+    dirty_since: Option<Instant>,
+    started: Instant,
+    last_frame: Instant,
+    fps: f32,
+    cpu_ms: f32,
+    show_help: bool,
+    pub adapter: String,
+    /// Save the settings as they change (off for headless runs).
+    pub autosave: bool,
+    pending_paint: Option<Paint>,
+}
+
+/// One frame laid out and ready to draw.
+struct Paint {
+    primitives: Vec<egui::ClippedPrimitive>,
+    textures: egui::TexturesDelta,
+    screen: ScreenDescriptor,
+}
+
+impl App {
+    pub fn new(gfx: &Gfx, settings: Settings) -> Self {
+        let ctx = egui::Context::default();
+        // One layout pass per frame: the panel has fixed positions, and its controls act on input
+        // as they see it (a second pass would act twice).
+        ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
+        install_fonts(&ctx);
+        let theme = Theme::load();
+        let pal = Palette::from_theme(&theme);
+        style(&ctx, &pal);
+        let radio = Radio::new(&settings);
+        let egui_renderer = Renderer::new(&gfx.device, gfx.format, RendererOptions::default());
+        let widgets = WidgetRenderer::new(&gfx.device, gfx.format);
+        // Waterfall history: generous on a discrete GPU, modest on an integrated one.
+        let budget = if gfx.discrete { 512u64 << 20 } else { 256u64 << 20 };
+        let mut display = DisplayRenderer::new(&gfx.device, gfx.format, budget);
+        display.set_row_bins(&gfx.device, settings.fft_size);
+        let mut app = Self {
+            last_tuning: (settings.center_hz, settings.sample_rate),
+            fft_size: settings.fft_size,
+            colormap: String::new(),
+            settings,
+            radio,
+            ctx,
+            theme_fingerprint: Theme::fingerprint(),
+            theme,
+            theme_checked: Instant::now(),
+            pal,
+            egui_renderer,
+            widgets,
+            display,
+            dirty_since: None,
+            started: Instant::now(),
+            last_frame: Instant::now(),
+            fps: 60.0,
+            cpu_ms: 0.0,
+            show_help: false,
+            adapter: gfx.adapter.clone(),
+            autosave: true,
+            pending_paint: None,
+        };
+        app.update_colormap(&gfx.queue);
+        app
+    }
+
+    fn update_colormap(&mut self, queue: &wgpu::Queue) {
+        let map = Colormap::ALL.into_iter().find(|c| c.label() == self.settings.colormap).unwrap_or(Colormap::SubFloor);
+        let p = &self.pal;
+        let stops = [crate::theme::mix(p.display_bottom, [0.0; 3], 0.4), p.accent, p.green, p.yellow, p.red, [1.0, 0.97, 0.94]];
+        self.display.set_colormap(queue, &map.lut(Some(&stops)));
+        self.colormap = self.settings.colormap.clone();
+    }
+
+    fn check_theme(&mut self, queue: &wgpu::Queue) {
+        if self.theme_checked.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.theme_checked = Instant::now();
+        let fp = Theme::fingerprint();
+        if fp != self.theme_fingerprint {
+            self.theme_fingerprint = fp;
+            self.theme = Theme::load();
+            self.pal = Palette::from_theme(&self.theme);
+            style(&self.ctx, &self.pal);
+            self.update_colormap(queue);
+        }
+    }
+
+    /// Lays out one frame. `size` is in framebuffer pixels.
+    pub fn frame(
+        &mut self,
+        gfx: &Gfx,
+        mut input: egui::RawInput,
+        size: [u32; 2],
+        ppp: f32,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> egui::PlatformOutput {
+        let t0 = Instant::now();
+        let dt = t0.duration_since(self.last_frame).as_secs_f32();
+        self.last_frame = t0;
+        if dt > 0.0 {
+            self.fps += (1.0 / dt - self.fps) * 0.05;
+        }
+        self.check_theme(&gfx.queue);
+        self.radio.poll(&self.settings);
+
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        let time = self.started.elapsed().as_secs_f32();
+        let mut skin = Skin::new(ppp, self.pal.clone());
+        let mut changed = false;
+        let mut colormap_changed = false;
+        let mut out: Option<display::DisplayOut> = None;
+
+        let perf_lines = self.perf_lines(size);
+        let settings = &mut self.settings;
+        let radio = &self.radio;
+        let theme_name = self.theme.name.clone();
+        let fps = self.fps;
+        let mut show_help = self.show_help;
+        let full = self.ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            keyboard(&ctx, settings, &mut changed, &mut show_help);
+            let screen = ui.max_rect();
+            let top = Rect::from_min_size(screen.min, vec2(screen.width(), panel::TOP_H));
+            let status = Rect::from_min_max(pos2(screen.left(), screen.bottom() - panel::STATUS_H), screen.max);
+            let side = Rect::from_min_max(pos2(screen.right() - panel::SIDE_W, top.bottom()), pos2(screen.right(), status.top()));
+            let disp = Rect::from_min_max(pos2(screen.left() + 8.0, top.bottom() + 8.0), pos2(side.left() - 8.0, status.top() - 8.0));
+            panel::top(ui, &mut skin, top, settings, radio, &mut changed);
+            panel::side(ui, &mut skin, side, settings, radio, &mut changed, &mut colormap_changed);
+            panel::status(ui, &mut skin, status, settings, radio, &theme_name, fps);
+            out = Some(display::show(ui, &mut skin, disp, settings, radio, &mut changed));
+            if settings.show_perf {
+                perf_overlay(ui, &skin, disp, &perf_lines);
+            }
+            if show_help {
+                help_overlay(ui, &skin, disp);
+            }
+        });
+        self.show_help = show_help;
+        let out = out.expect("display laid out");
+
+        // Push changes to the radio and the analyzer.
+        if changed {
+            self.radio.apply(&self.settings);
+            self.dirty_since.get_or_insert(Instant::now());
+        }
+        if colormap_changed || self.colormap != self.settings.colormap {
+            self.update_colormap(&gfx.queue);
+        }
+        if self.settings.fft_size != self.fft_size {
+            self.fft_size = self.settings.fft_size;
+            self.display.set_row_bins(&gfx.device, self.fft_size);
+        }
+        let tuning = (self.settings.center_hz, self.settings.sample_rate / self.settings.decimation as f64);
+        if tuning != self.last_tuning || out.moved {
+            self.last_tuning = tuning;
+            self.display.clear_persistence();
+        }
+        if let Some(t) = self.dirty_since
+            && t.elapsed() > Duration::from_secs(2)
+            && self.autosave
+        {
+            self.settings.save();
+            self.dirty_since = None;
+        }
+
+        // The GPU side: new waterfall rows, the trace, the uniforms.
+        for row in std::mem::take(&mut self.radio.new_rows) {
+            self.display.push_row(&gfx.queue, row.start_hz(), row.bin_hz(), &row.bins);
+        }
+        self.display.set_trace(&gfx.device, &gfx.queue, &out.columns);
+        let p = &self.pal;
+        let s = &self.settings;
+        let params = DisplayParams {
+            spectrum_rect: out.spectrum_px,
+            waterfall_rect: out.waterfall_px,
+            view_start_hz: out.view_start_hz,
+            view_span_hz: out.view_span_hz,
+            wf_floor_db: out.floor_db,
+            wf_range_db: out.range_db,
+            wf_gamma: s.gamma as f32,
+            spec_top_db: out.spec_top_db,
+            spec_bottom_db: out.spec_bottom_db,
+            bg_top: rgba(p.display_top, 1.0),
+            bg_bottom: rgba(p.display_bottom, 1.0),
+            line: rgba(p.trace, 1.0),
+            fill: rgba(p.accent, 0.24),
+            peak: rgba(p.yellow, 0.85),
+            line_width_px: 1.5 * ppp,
+            glow: 0.7,
+            fill_on: s.fill,
+            peak_on: s.peak_hold,
+            persistence_on: s.persistence,
+            persistence_decay: (-1.0 / (60.0 * s.persistence_s.max(0.1))).exp() as f32,
+            row_px: 1.0,
+            time_s: time,
+        };
+        self.display.prepare(&gfx.device, &gfx.queue, encoder, &params);
+        self.widgets.prepare(&gfx.device, &gfx.queue, size, ppp, time, &skin.widgets);
+
+        let primitives = self.ctx.tessellate(full.shapes, full.pixels_per_point);
+        // A frame that was laid out but never drawn still owes its texture updates.
+        let mut textures = match self.pending_paint.take() {
+            Some(mut old) => std::mem::take(&mut old.textures),
+            None => egui::TexturesDelta::default(),
+        };
+        textures.append(full.textures_delta);
+        self.pending_paint = Some(Paint { primitives, textures, screen: ScreenDescriptor { size_in_pixels: size, pixels_per_point: ppp } });
+        self.cpu_ms += (t0.elapsed().as_secs_f32() * 1000.0 - self.cpu_ms) * 0.1;
+        full.platform_output
+    }
+
+    /// Draws the frame laid out by `frame` into `target`.
+    pub fn render(&mut self, gfx: &Gfx, mut encoder: wgpu::CommandEncoder, target: &wgpu::TextureView, size: [u32; 2]) {
+        let Some(mut paint) = self.pending_paint.take() else { return };
+        for (id, deltas) in &paint.textures.set {
+            for delta in deltas.iter() {
+                self.egui_renderer.update_texture(&gfx.device, &gfx.queue, *id, delta);
+            }
+        }
+        let extra = self.egui_renderer.update_buffers(&gfx.device, &gfx.queue, &mut encoder, &paint.primitives, &paint.screen);
+        let b = self.pal.backdrop;
+        {
+            let mut pass = encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("frame"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color { r: b[0] as f64, g: b[1] as f64, b: b[2] as f64, a: 1.0 }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                })
+                .forget_lifetime();
+            self.widgets.draw(&mut pass);
+            self.display.draw(&mut pass, size);
+            self.egui_renderer.render(&mut pass, &paint.primitives, &paint.screen);
+        }
+        gfx.queue.submit(extra.into_iter().chain(std::iter::once(encoder.finish())));
+        for id in &paint.textures.free {
+            self.egui_renderer.free_texture(id);
+        }
+        paint.textures.clear();
+    }
+
+    fn perf_lines(&self, size: [u32; 2]) -> Vec<String> {
+        let st = self.radio.stats;
+        vec![
+            format!("GPU      {}", self.adapter),
+            format!("FRAME    {:.0} fps   CPU {:.2} ms   {}×{} px", self.fps, self.cpu_ms, size[0], size[1]),
+            format!("SOURCE   {:.3} MS/s   load {:.0} %   dropped {}", st.samples_per_s / 1e6, st.source_load * 100.0, st.dropped_samples),
+            format!("FFT      {} pt   {:.0}/s   frames dropped {}", self.settings.fft_size, st.ffts_per_s, st.dropped_frames),
+            format!("HISTORY  {} rows   {:.0} MB on the GPU", self.display.depth(), self.display.history_bytes() as f64 / 1048576.0),
+            format!("FLOOR    {:.1} dBFS   level {:.1} dBFS", self.radio.noise_floor_db, self.radio.level_db),
+        ]
+    }
+
+    /// Stops the radio without touching the saved settings (headless runs).
+    pub fn shutdown_without_saving(&mut self) {
+        self.radio.shutdown();
+    }
+
+    pub fn shutdown(&mut self) {
+        self.settings.save();
+        self.radio.shutdown();
+    }
+}
+
+/// Keys that work anywhere except while typing.
+fn keyboard(ctx: &egui::Context, s: &mut Settings, changed: &mut bool, help: &mut bool) {
+    if ctx.egui_wants_keyboard_input() {
+        return;
+    }
+    let (shift, pressed): (bool, Vec<Key>) = ctx.input(|i| {
+        (
+            i.modifiers.shift,
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Key { key, pressed: true, .. } => Some(*key),
+                    _ => None,
+                })
+                .collect(),
+        )
+    });
+    let step = s.step_hz.max(1.0) * if shift { 10.0 } else { 1.0 };
+    for key in pressed {
+        let mut c = true;
+        match key {
+            Key::Space => s.running = !s.running,
+            Key::ArrowRight => display::tune(s, ((s.vfo_hz / step).round() + 1.0) * step),
+            Key::ArrowLeft => display::tune(s, ((s.vfo_hz / step).round() - 1.0) * step),
+            Key::ArrowUp => display::tune(s, ((s.vfo_hz / (step * 10.0)).round() + 1.0) * step * 10.0),
+            Key::ArrowDown => display::tune(s, ((s.vfo_hz / (step * 10.0)).round() - 1.0) * step * 10.0),
+            Key::PageUp => {
+                s.center_hz += display::span(s) / 2.0;
+                display::tune(s, s.vfo_hz + display::span(s) / 2.0);
+            }
+            Key::PageDown => {
+                s.center_hz -= display::span(s) / 2.0;
+                display::tune(s, s.vfo_hz - display::span(s) / 2.0);
+            }
+            Key::M => {
+                let i = Mode::ALL.iter().position(|m| *m == s.mode).unwrap_or(0);
+                s.mode = Mode::ALL[(i + if shift { Mode::ALL.len() - 1 } else { 1 }) % Mode::ALL.len()];
+                s.bandwidth_hz = s.mode.default_bandwidth();
+            }
+            Key::OpenBracket | Key::CloseBracket => {
+                let (lo, hi) = s.mode.bandwidth_range();
+                let k = if key == Key::CloseBracket { 1.12 } else { 1.0 / 1.12 };
+                s.bandwidth_hz = (s.bandwidth_hz * k).clamp(lo, hi).round();
+            }
+            Key::Z => display::zoom(s, 0.5, s.vfo_hz),
+            Key::X => display::zoom(s, 2.0, s.vfo_hz),
+            Key::Num0 => s.view = None,
+            Key::P => s.peak_hold = !s.peak_hold,
+            Key::V => s.persistence = !s.persistence,
+            Key::A => s.auto_levels = !s.auto_levels,
+            Key::F => {
+                ctx.data_mut(|d| {
+                    d.insert_temp(Id::unique("vfd").with("edit"), String::new());
+                });
+            }
+            Key::F12 => s.show_perf = !s.show_perf,
+            Key::F1 | Key::Questionmark | Key::Slash => *help = !*help,
+            Key::Escape => *help = false,
+            _ => c = false,
+        }
+        *changed |= c;
+    }
+}
+
+fn perf_overlay(ui: &egui::Ui, skin: &Skin, disp: Rect, lines: &[String]) {
+    let painter = ui.painter();
+    let font = egui::FontId::monospace(10.5);
+    let w = lines.iter().map(|l| painter.layout_no_wrap(l.clone(), font.clone(), egui::Color32::WHITE).size().x).fold(0.0, f32::max);
+    let r = Rect::from_min_size(disp.min + vec2(14.0, 30.0), vec2(w + 20.0, lines.len() as f32 * 15.0 + 14.0));
+    painter.rect_filled(r, 6.0, c32a(skin.pal.display_bottom, 0.9));
+    painter.rect_stroke(r, 6.0, egui::Stroke::new(1.0, c32a(skin.pal.accent, 0.5)), egui::StrokeKind::Inside);
+    for (i, l) in lines.iter().enumerate() {
+        painter.text(r.min + vec2(10.0, 8.0 + i as f32 * 15.0), Align2::LEFT_TOP, l, font.clone(), c32(skin.pal.display_text));
+    }
+}
+
+fn help_overlay(ui: &egui::Ui, skin: &Skin, disp: Rect) {
+    let keys = [
+        ("Space", "start / stop the radio"),
+        ("← →", "tune by the step (Shift ×10)"),
+        ("↑ ↓", "tune by ten steps"),
+        ("PgUp PgDn", "move half a span"),
+        ("F", "type a frequency (14.074, 7074k, +5k)"),
+        ("M", "next mode (Shift: previous)"),
+        ("[ ]", "narrower / wider bandwidth"),
+        ("Z X 0", "zoom in / out / whole span"),
+        ("P V A", "peak hold / persistence / auto levels"),
+        ("F12", "performance figures"),
+        ("Click", "tune;  wheel tunes, Ctrl+wheel zooms"),
+        ("Drag", "pan;  passband edges set the bandwidth"),
+        ("Knobs", "drag up/down (Shift fine), wheel, double-click resets"),
+    ];
+    let painter = ui.painter();
+    let r = Rect::from_center_size(disp.center(), vec2(470.0, keys.len() as f32 * 20.0 + 50.0));
+    painter.rect_filled(r, 8.0, c32a(skin.pal.display_bottom, 0.95));
+    painter.rect_stroke(r, 8.0, egui::Stroke::new(1.0, c32a(skin.pal.accent, 0.6)), egui::StrokeKind::Inside);
+    skin.silk(painter, pos2(r.center().x, r.top() + 12.0), Align2::CENTER_TOP, "KEYS AND POINTER", 10.0, skin.pal.accent);
+    for (i, (k, d)) in keys.iter().enumerate() {
+        let y = r.top() + 40.0 + i as f32 * 20.0;
+        painter.text(pos2(r.left() + 20.0, y), Align2::LEFT_TOP, *k, egui::FontId::monospace(11.5), c32(skin.pal.accent));
+        painter.text(pos2(r.left() + 120.0, y), Align2::LEFT_TOP, *d, egui::FontId::proportional(12.0), c32(skin.pal.display_text));
+    }
+}
+
+/// The desktop's fonts (Omarchy sets them through fontconfig): its sans for the panel lettering, its
+/// monospace for numbers. egui's own fonts stay as fallbacks.
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let find = |pattern: &str| -> Option<Vec<u8>> {
+        let out = std::process::Command::new("fc-match").args(["-f", "%{file}", pattern]).output().ok()?;
+        let path = String::from_utf8(out.stdout).ok()?;
+        if !(path.ends_with(".ttf") || path.ends_with(".otf")) {
+            return None;
+        }
+        std::fs::read(path).ok()
+    };
+    let mut label = Vec::new();
+    for (name, pattern) in [("sf-label", "sans-serif:weight=200"), ("sf-label-bold", "sans-serif:bold")] {
+        if let Some(bytes) = find(pattern) {
+            fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            label.push(name.to_string());
+            break;
+        }
+    }
+    if let Some(bytes) = find("sans-serif") {
+        fonts.font_data.insert("sf-sans".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "sf-sans".into());
+    }
+    if let Some(bytes) = find("monospace") {
+        fonts.font_data.insert("sf-mono".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+        fonts.families.entry(egui::FontFamily::Monospace).or_default().insert(0, "sf-mono".into());
+    }
+    let mut label_family = label;
+    label_family.extend(fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default());
+    fonts.families.insert(egui::FontFamily::Name("label".into()), label_family);
+    ctx.set_fonts(fonts);
+}
+
+fn style(ctx: &egui::Context, p: &Palette) {
+    let mut v = if p.light { egui::Visuals::light() } else { egui::Visuals::dark() };
+    v.panel_fill = egui::Color32::TRANSPARENT;
+    v.window_fill = ui::c32(p.face);
+    v.extreme_bg_color = ui::c32(p.glass);
+    v.override_text_color = Some(ui::c32(p.face_text));
+    v.selection.bg_fill = ui::c32a(p.accent, 0.45);
+    v.selection.stroke = egui::Stroke::new(1.0, ui::c32(p.accent));
+    v.text_cursor.stroke = egui::Stroke::new(2.0, ui::c32(p.vfd));
+    ctx.set_visuals(v);
+}

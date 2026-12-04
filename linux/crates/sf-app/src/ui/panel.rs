@@ -1,0 +1,624 @@
+//! The faceplate: the top panel (power, frequency display, modes, S-meter, bandwidth, step and
+//! the tuning dial) and the side panel (the RSP's front end, sampling, display).
+
+use super::controls::{self, ButtonStyle, KnobSpec, button, fader, knob, lamp, section, selector};
+use super::display::{self, span, tune, view};
+use super::{Skin, c32, c32a, freq, rgba};
+use crate::radio::Radio;
+use crate::settings::{Agc, Mode, Settings};
+use egui::{Align2, Id, Rect, Sense, Ui, pos2, vec2};
+use sf_dsp::analyzer::FFT_SIZES;
+use sf_dsp::rsp;
+use sf_dsp::window::WindowKind;
+use sf_gfx::colormap::Colormap;
+use sf_gfx::widgets::{Kind, Widget};
+
+pub const TOP_H: f32 = 172.0;
+pub const SIDE_W: f32 = 384.0;
+pub const STATUS_H: f32 = 24.0;
+
+/// Draws the brushed faceplate for a panel, with its screws.
+pub fn faceplate(skin: &mut Skin, rect: Rect, seed: u32) {
+    skin.push(
+        Widget::new(Kind::Panel, skin.px(rect)).p([0.0, 0.0, 0.0, 0.0]).c1(rgba(skin.pal.face, 1.0)).c2([1.0, 0.8, 0.0, 0.0]).seed(seed),
+    );
+    controls::screws(skin, rect, 9.0, seed);
+}
+
+// MARK: The top panel
+
+pub fn top(ui: &mut Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radio, changed: &mut bool) {
+    faceplate(skin, rect, 11);
+    let x0 = rect.left();
+    let y0 = rect.top();
+
+    // Power and the source lamps.
+    let power = Rect::from_min_size(pos2(x0 + 24.0, y0 + 30.0), vec2(74.0, 40.0));
+    skin.silk(ui.painter(), pos2(power.center().x, y0 + 14.0), Align2::CENTER_TOP, "POWER", 9.5, skin.face_text());
+    if button(ui, skin, Id::unique("power"), power, if s.running { "ON" } else { "OFF" }, s.running, ButtonStyle::Lit).clicked() {
+        s.running = !s.running;
+        *changed = true;
+    }
+    let lamps =
+        [("DEMO", 1.0, skin.pal.yellow), ("RSP", 0.0, skin.pal.green), ("OVL", if radio.overloaded() { 1.0 } else { 0.0 }, skin.pal.red)];
+    for (i, (name, on, col)) in lamps.into_iter().enumerate() {
+        let c = pos2(x0 + 34.0 + i as f32 * 27.0, y0 + 96.0);
+        lamp(skin, c, 5.0, if s.running || name == "OVL" { on } else { 0.0 }, col);
+        skin.silk(ui.painter(), c + vec2(0.0, 10.0), Align2::CENTER_TOP, name, 7.5, skin.dim());
+    }
+    skin.silk(ui.painter(), pos2(x0 + 61.0, y0 + 136.0), Align2::CENTER_TOP, "SOURCE", 8.0, skin.dim());
+
+    // The frequency display.
+    let vfd = Rect::from_min_size(pos2(x0 + 124.0, y0 + 16.0), vec2(474.0, 92.0));
+    vfd_display(ui, skin, vfd, s, changed);
+
+    // The mode keys.
+    let mut x = vfd.left();
+    for m in Mode::ALL {
+        let r = Rect::from_min_size(pos2(x, vfd.bottom() + 14.0), vec2(72.0, 34.0));
+        if button(ui, skin, Id::unique(("mode", m.label())), r, m.label(), s.mode == m, ButtonStyle::Led).clicked() && s.mode != m {
+            s.mode = m;
+            s.bandwidth_hz = m.default_bandwidth();
+            *changed = true;
+        }
+        x += 80.4;
+    }
+
+    // The S-meter.
+    let meter = Rect::from_min_size(pos2(vfd.right() + 18.0, y0 + 16.0), vec2(268.0, 140.0));
+    s_meter(ui, skin, meter, s, radio);
+
+    // Bandwidth and tuning step, centred between the meter and the dial.
+    let dial_d = (rect.height() - 26.0).min(150.0);
+    let dial_left = rect.right() - dial_d - 28.0;
+    let cluster_w = 96.0 + 6.0 + 150.0;
+    let cx = (meter.right() + dial_left) * 0.5 - cluster_w * 0.5;
+    let bw_cell = Rect::from_min_size(pos2(cx.max(meter.right() + 14.0), y0 + 14.0), vec2(96.0, 120.0));
+    let (lo, hi) = s.mode.bandwidth_range();
+    let mut bw = s.bandwidth_hz;
+    let spec = KnobSpec { min: lo, max: hi, default: s.mode.default_bandwidth(), log: true, step: 10.0, bipolar: false };
+    if knob(ui, skin, Id::unique("bw"), bw_cell, &mut bw, spec, "BANDWIDTH", freq::span).changed() {
+        s.bandwidth_hz = bw;
+        *changed = true;
+    }
+    const STEPS: [(f64, &str); 9] =
+        [(1.0, "1"), (10.0, "10"), (100.0, "100"), (500.0, "500"), (1e3, "1K"), (5e3, "5K"), (9e3, "9K"), (10e3, "10K"), (100e3, "100K")];
+    let step_cell = Rect::from_min_size(pos2(bw_cell.right() + 6.0, y0 + 14.0), vec2(150.0, 140.0));
+    let mut si = STEPS.iter().position(|(v, _)| (*v - s.step_hz).abs() < 0.5).unwrap_or(2);
+    let labels: Vec<&str> = STEPS.iter().map(|(_, l)| *l).collect();
+    if selector(ui, skin, Id::unique("step"), step_cell, &mut si, &labels, "STEP Hz").changed() {
+        s.step_hz = STEPS[si].0;
+        *changed = true;
+    }
+
+    // The tuning dial, at the right.
+    let dial = Rect::from_center_size(pos2(rect.right() - dial_d * 0.5 - 28.0, rect.center().y + 2.0), vec2(dial_d, dial_d));
+    if dial.left() > step_cell.right() + 4.0 {
+        tuning_dial(ui, skin, dial, s, changed);
+    }
+}
+
+/// The seven-segment frequency display. Turn a digit with the wheel or drag it up and down; click
+/// to type a frequency (`14.074`, `7074k`, `+5k`…).
+fn vfd_display(ui: &mut Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, changed: &mut bool) {
+    controls::well(skin, rect, 7.0, 9.0);
+    let id = Id::unique("vfd");
+    let editing_key = id.with("edit");
+    let mut editing: Option<String> = ui.data(|d| d.get_temp(editing_key));
+
+    let digit_w = 33.0;
+    let digit_h = 58.0;
+    let group_gap = 11.0;
+    let top = rect.top() + 14.0;
+    let mut x = rect.left() + 16.0;
+    let hz = s.vfo_hz.round() as u64;
+    let msd = if hz == 0 { 0 } else { (hz as f64).log10().floor() as i32 };
+    let vfd_col = skin.pal.vfd;
+    let ghost = [vfd_col[0] * 0.35, vfd_col[1] * 0.35, vfd_col[2] * 0.35, 0.20];
+    let mut digit_rects = Vec::new();
+    for k in 0..10 {
+        let power = 9 - k;
+        let r = Rect::from_min_size(pos2(x, top), vec2(digit_w, digit_h));
+        let d = (hz / 10u64.pow(power as u32)) % 10;
+        // Leading zeros above the MHz digit are blank; the dots mark MHz and kHz.
+        let blank = power > msd && power > 6;
+        let dp = power == 6 || power == 3;
+        let value = if blank { 10.0 } else { d as f32 };
+        if editing.is_none() {
+            skin.push(
+                Widget::new(Kind::Digit, skin.px(r)).p([value, if dp { 1.0 } else { 0.0 }, 1.0, 0.11]).c0(rgba(vfd_col, 1.0)).c1(ghost),
+            );
+        }
+        digit_rects.push((r, power));
+        x += digit_w + if dp { group_gap } else { 1.0 };
+    }
+    let info_x = x + 14.0;
+    skin.silk(ui.painter(), pos2(info_x, top + 4.0), Align2::LEFT_TOP, "MHz", 11.0, skin.pal.vfd);
+    ui.painter().text(pos2(info_x, top + 26.0), Align2::LEFT_TOP, s.mode.label(), egui::FontId::monospace(13.0), c32a(skin.pal.vfd, 0.85));
+    ui.painter().text(
+        pos2(info_x, top + 44.0),
+        Align2::LEFT_TOP,
+        format!("STEP {}", freq::span(s.step_hz).replace(".0 ", " ")),
+        egui::FontId::monospace(9.5),
+        c32a(skin.pal.vfd, 0.6),
+    );
+    ui.painter().text(
+        pos2(rect.left() + 16.0, rect.bottom() - 8.0),
+        Align2::LEFT_BOTTOM,
+        "VFO A",
+        egui::FontId::monospace(9.5),
+        c32a(skin.pal.vfd, 0.55),
+    );
+    ui.painter().text(
+        pos2(rect.left() + 80.0, rect.bottom() - 8.0),
+        Align2::LEFT_BOTTOM,
+        format!("CTR {:.4}", s.center_hz / 1e6),
+        egui::FontId::monospace(9.5),
+        c32a(skin.pal.vfd, 0.45),
+    );
+
+    if let Some(text) = editing.as_mut() {
+        let area = Rect::from_min_size(pos2(rect.left() + 14.0, top + 6.0), vec2(info_x - rect.left() - 24.0, digit_h - 12.0));
+        let edit = egui::TextEdit::singleline(text)
+            .font(egui::FontId::monospace(32.0))
+            .text_color(c32(skin.pal.vfd))
+            .frame(egui::Frame::NONE)
+            .hint_text("14.074  7074k  +5k");
+        let r = ui.put(area, edit);
+        r.request_focus();
+        let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        if enter {
+            if let Some(f) = freq::parse(text, s.vfo_hz) {
+                tune(s, f);
+                *changed = true;
+            }
+            editing = None;
+        } else if escape || r.lost_focus() {
+            editing = None;
+        }
+    } else {
+        for (r, power) in digit_rects {
+            let rid = id.with(power);
+            let resp = ui.interact(r, rid, Sense::click_and_drag());
+            let unit = 10f64.powi(power);
+            let mut delta = controls::wheel_notches(ui, rid, r).round() as f64;
+            if resp.dragged() {
+                let acc_key = rid.with("acc");
+                let dy = resp.drag_delta().y;
+                delta += ui.data_mut(|d| {
+                    let a = d.get_temp_mut_or_default::<f32>(acc_key);
+                    *a -= dy;
+                    let st = (*a / 16.0).trunc();
+                    *a -= st * 16.0;
+                    st as f64
+                });
+            }
+            if delta != 0.0 {
+                tune(s, (s.vfo_hz + delta * unit).max(10e3));
+                *changed = true;
+            }
+            if resp.hovered() || resp.dragged() {
+                let y = r.bottom() + 3.0;
+                ui.painter()
+                    .line_segment([pos2(r.left() + 5.0, y), pos2(r.right() - 3.0, y)], egui::Stroke::new(2.0, c32a(skin.pal.vfd, 0.8)));
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+            if resp.clicked() {
+                editing = Some(String::new());
+            }
+        }
+    }
+    ui.data_mut(|d| match &editing {
+        Some(t) => {
+            d.insert_temp(editing_key, t.clone());
+        }
+        None => d.remove::<String>(editing_key),
+    });
+}
+
+/// The analog S-meter, reading the power in the passband.
+fn s_meter(ui: &Ui, skin: &mut Skin, rect: Rect, s: &Settings, radio: &Radio) {
+    controls::well(skin, rect, 7.0, 8.0);
+    let face = rect.shrink(7.0);
+    let face = Rect::from_min_max(face.min, pos2(face.max.x, face.max.y - 20.0));
+    // dBm from dBFS, through the front end's gain: calibrated against the RSP in M2.
+    let dbm = |dbfs: f32| dbfs - 10.0 - radio.gain_db(s) as f32;
+    let v_of =
+        |dbm: f32| if dbm <= -73.0 { ((dbm + 121.0) / 48.0).clamp(0.0, 1.0) * 0.6 } else { 0.6 + ((dbm + 73.0) / 60.0).min(1.05) * 0.4 };
+    let level = dbm(radio.level_db);
+    let peak = dbm(radio.level_peak_db);
+    skin.push(
+        Widget::new(Kind::Meter, skin.px(face))
+            .p([v_of(level), v_of(peak), 0.0, 0.0])
+            .c0(rgba([0.80, 0.12, 0.12], 1.0))
+            .c1(rgba(skin.pal.meter_face, 1.0))
+            .c2(rgba(skin.pal.meter_ink, 1.0)),
+    );
+    // The scale's numbers, placed on the same arc the shader draws.
+    let painter = ui.painter();
+    let pivot = pos2(face.center().x, face.top() + face.height() * 1.28);
+    let r = face.height() * 1.02 + 14.0;
+    for (v, t, red) in [
+        (0.0, "1", false),
+        (0.15, "3", false),
+        (0.30, "5", false),
+        (0.45, "7", false),
+        (0.60, "9", false),
+        (0.733, "+20", true),
+        (0.867, "+40", true),
+        (1.0, "+60", true),
+    ] {
+        let a: f32 = (v - 0.5) * 1.40;
+        let p = pivot + vec2(a.sin(), -a.cos()) * r;
+        let col = if red { [0.75, 0.10, 0.10] } else { skin.pal.meter_ink };
+        painter.text(p, Align2::CENTER_CENTER, t, egui::FontId::new(10.0, egui::FontFamily::Name("label".into())), c32(col));
+    }
+    painter.text(
+        pos2(face.left() + 12.0, face.bottom() - 16.0),
+        Align2::LEFT_BOTTOM,
+        "S",
+        egui::FontId::new(13.0, egui::FontFamily::Name("label".into())),
+        c32(skin.pal.meter_ink),
+    );
+    painter.text(
+        pos2(face.right() - 10.0, face.bottom() - 16.0),
+        Align2::RIGHT_BOTTOM,
+        "dB",
+        egui::FontId::new(9.0, egui::FontFamily::Name("label".into())),
+        c32(skin.pal.meter_ink),
+    );
+    // The digital readout under the face.
+    let s_text = if level <= -73.0 {
+        format!("S{}", (((level + 127.0) / 6.0).floor().clamp(0.0, 9.0)) as i32)
+    } else {
+        format!("S9+{:.0}", level + 73.0)
+    };
+    painter.text(
+        pos2(rect.left() + 12.0, rect.bottom() - 8.0),
+        Align2::LEFT_BOTTOM,
+        format!("{s_text:<6} {level:>6.1} dBm"),
+        egui::FontId::monospace(11.0),
+        c32a(skin.pal.vfd, 0.9),
+    );
+    painter.text(
+        rect.right_bottom() + vec2(-12.0, -8.0),
+        Align2::RIGHT_BOTTOM,
+        "PASSBAND",
+        egui::FontId::monospace(9.0),
+        c32a(skin.pal.vfd, 0.5),
+    );
+}
+
+/// The big dial: turn it round (or use the wheel on it) to tune by the step; 50 steps a turn.
+fn tuning_dial(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, changed: &mut bool) {
+    let id = Id::unique("dial");
+    let resp = ui.interact(rect, id, Sense::click_and_drag());
+    let center = rect.center();
+    let angle_key = id.with("angle");
+    let mut angle: f32 = ui.data(|d| d.get_temp(angle_key)).unwrap_or(0.0);
+    let mut steps = 0.0f64;
+    if resp.dragged()
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        let prev = p - resp.drag_delta();
+        let a1 = (p - center).angle();
+        let a0 = (prev - center).angle();
+        let mut d = a1 - a0;
+        if d > std::f32::consts::PI {
+            d -= std::f32::consts::TAU;
+        } else if d < -std::f32::consts::PI {
+            d += std::f32::consts::TAU;
+        }
+        if (p - center).length() > 8.0 {
+            angle += d;
+            let acc_key = id.with("acc");
+            steps += ui.data_mut(|dd| {
+                let a = dd.get_temp_mut_or_default::<f32>(acc_key);
+                *a += d / (std::f32::consts::TAU / 50.0);
+                let w = a.trunc();
+                *a -= w;
+                w as f64
+            });
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
+    let notches = controls::wheel_notches(ui, id, rect);
+    if notches != 0.0 {
+        steps += notches.round() as f64;
+        angle += notches * std::f32::consts::TAU / 50.0;
+    }
+    if steps != 0.0 {
+        let step = s.step_hz.max(1.0);
+        tune(s, ((s.vfo_hz / step).round() + steps) * step);
+        *changed = true;
+    }
+    ui.data_mut(|d| d.insert_temp(angle_key, angle));
+    skin.push(
+        Widget::new(Kind::Knob, skin.px(rect))
+            .p([angle, 1.0, 0.0, 0.0])
+            .c0(rgba(skin.pal.accent, 1.0))
+            .c1(rgba(skin.pal.metal, 1.0))
+            .c2([0.0, 0.0, 0.0, 0.0]),
+    );
+    skin.silk(ui.painter(), pos2(center.x, rect.top() - 2.0), Align2::CENTER_BOTTOM, "TUNING", 9.0, skin.face_text());
+}
+
+// MARK: The side panel
+
+pub fn side(ui: &mut Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radio, changed: &mut bool, colormap_changed: &mut bool) {
+    faceplate(skin, rect, 23);
+    let pad = 14.0;
+    let w = rect.width() - 2.0 * pad;
+    let x0 = rect.left() + pad;
+    let mut y = rect.top() + 18.0;
+
+    // RF front end.
+    let sec = Rect::from_min_size(pos2(x0, y), vec2(w, 214.0));
+    section(ui, skin, sec, "RF FRONT END");
+    let cw = w / 3.0;
+    let row = |i: f32, top: f32, h: f32| Rect::from_min_size(pos2(x0 + cw * i, top), vec2(cw, h));
+    let table = rsp::lna_attenuation_db(s.center_hz);
+    let lna_labels: Vec<String> = table.iter().map(|a| format!("{a:.0}")).collect();
+    let lna_refs: Vec<&str> = lna_labels.iter().map(|l| l.as_str()).collect();
+    let mut lna = (s.lna_state as usize).min(table.len() - 1);
+    if selector(ui, skin, Id::unique("lna"), row(0.0, y + 12.0, 106.0), &mut lna, &lna_refs, "LNA ATT dB").changed() {
+        s.lna_state = lna as u32;
+        *changed = true;
+    }
+    let mut gr = if s.agc == Agc::Off { s.if_gain_reduction } else { radio.agc_gr };
+    let gr_spec = KnobSpec::linear(20.0, 59.0, 40.0, 1.0);
+    let label = if s.agc == Agc::Off { "IF GAIN RED." } else { "IF GR (AGC)" };
+    if knob(ui, skin, Id::unique("ifgr"), row(1.0, y + 12.0, 102.0), &mut gr, gr_spec, label, |v| format!("{v:.0} dB")).changed() {
+        s.if_gain_reduction = gr;
+        s.agc = Agc::Off;
+        *changed = true;
+    }
+    let agcs = [Agc::Off, Agc::Hz5, Agc::Hz50, Agc::Hz100];
+    let mut ai = agcs.iter().position(|a| *a == s.agc).unwrap_or(0);
+    if selector(ui, skin, Id::unique("agc"), row(2.0, y + 12.0, 106.0), &mut ai, &["OFF", "5", "50", "100"], "HW AGC Hz").changed() {
+        s.agc = agcs[ai];
+        *changed = true;
+    }
+    let y2 = y + 118.0;
+    let mut sp = s.agc_setpoint;
+    if knob(ui, skin, Id::unique("setpoint"), row(0.0, y2, 90.0), &mut sp, KnobSpec::linear(-60.0, -15.0, -30.0, 1.0), "AGC SET", |v| {
+        format!("{v:.0} dBFS")
+    })
+    .changed()
+    {
+        s.agc_setpoint = sp;
+        *changed = true;
+    }
+    let mut ppm = s.ppm;
+    if knob(ui, skin, Id::unique("ppm"), row(1.0, y2, 90.0), &mut ppm, KnobSpec::linear(-50.0, 50.0, 0.0, 0.1).bipolar(), "PPM", |v| {
+        format!("{v:+.1}")
+    })
+    .changed()
+    {
+        s.ppm = ppm;
+        *changed = true;
+    }
+    let bx = x0 + cw * 2.0 + 10.0;
+    let bw = cw - 20.0;
+    for (i, (name, flag)) in
+        [("BIAS-T", &mut s.bias_t), ("FM NOTCH", &mut s.rf_notch), ("DAB NOTCH", &mut s.dab_notch)].into_iter().enumerate()
+    {
+        let r = Rect::from_min_size(pos2(bx, y2 + 2.0 + i as f32 * 30.0), vec2(bw, 25.0));
+        if button(ui, skin, Id::unique(("rf", name)), r, name, *flag, ButtonStyle::Led).clicked() {
+            *flag = !*flag;
+            *changed = true;
+        }
+    }
+    y = sec.bottom() + 16.0;
+
+    // Sampling.
+    let sec = Rect::from_min_size(pos2(x0, y), vec2(w, 132.0));
+    section(ui, skin, sec, "SAMPLING");
+    let rates: Vec<String> = rsp::SAMPLE_RATES.iter().map(|r| format!("{}", r / 1e6)).collect();
+    let rate_refs: Vec<&str> = rates.iter().map(|r| r.as_str()).collect();
+    let mut ri = rsp::SAMPLE_RATES.iter().position(|r| (*r - s.sample_rate).abs() < 1.0).unwrap_or(0);
+    if selector(ui, skin, Id::unique("rate"), row(0.0, y + 12.0, 106.0), &mut ri, &rate_refs, "RATE MS/s").changed() {
+        s.sample_rate = rsp::SAMPLE_RATES[ri];
+        s.if_bandwidth_khz = rsp::if_bandwidth_for_rate(s.sample_rate / s.decimation as f64);
+        s.view = None;
+        *changed = true;
+    }
+    let decs: Vec<String> = rsp::DECIMATIONS.iter().map(|d| format!("{d}")).collect();
+    let dec_refs: Vec<&str> = decs.iter().map(|d| d.as_str()).collect();
+    let mut di = rsp::DECIMATIONS.iter().position(|d| *d == s.decimation).unwrap_or(0);
+    if selector(ui, skin, Id::unique("dec"), row(1.0, y + 12.0, 106.0), &mut di, &dec_refs, "DECIMATE").changed() {
+        s.decimation = rsp::DECIMATIONS[di];
+        s.if_bandwidth_khz = rsp::if_bandwidth_for_rate(s.sample_rate / s.decimation as f64);
+        s.view = None;
+        *changed = true;
+    }
+    let ifs: Vec<String> = rsp::IF_BANDWIDTHS_KHZ
+        .iter()
+        .map(|k| if *k >= 1000 { format!("{:.1}", *k as f64 / 1e3) } else { format!(".{}", k / 100) })
+        .collect();
+    let if_refs: Vec<&str> = ifs.iter().map(|d| d.as_str()).collect();
+    let mut ii = rsp::IF_BANDWIDTHS_KHZ.iter().position(|k| *k == s.if_bandwidth_khz).unwrap_or(3);
+    if selector(ui, skin, Id::unique("ifbw"), row(2.0, y + 12.0, 106.0), &mut ii, &if_refs, "IF BW MHz").changed() {
+        s.if_bandwidth_khz = rsp::IF_BANDWIDTHS_KHZ[ii];
+        *changed = true;
+    }
+    let span_hz = span(s);
+    ui.painter().text(
+        pos2(sec.center().x, sec.bottom() - 8.0),
+        Align2::CENTER_BOTTOM,
+        format!("SPAN {}   ·   {} / BIN", freq::span(span_hz), freq::span(span_hz / s.fft_size as f64)),
+        egui::FontId::monospace(10.0),
+        c32(skin.dim()),
+    );
+    y = sec.bottom() + 16.0;
+
+    // Display.
+    let sec = Rect::from_min_size(pos2(x0, y), vec2(w, 258.0));
+    section(ui, skin, sec, "DISPLAY");
+    let fft_labels: Vec<String> = FFT_SIZES.iter().map(|n| format!("{}K", n / 1024)).collect();
+    let fft_refs: Vec<&str> = fft_labels.iter().map(|l| l.as_str()).collect();
+    let mut fi = FFT_SIZES.iter().position(|n| *n == s.fft_size).unwrap_or(6);
+    if selector(ui, skin, Id::unique("fft"), row(0.0, y + 12.0, 106.0), &mut fi, &fft_refs, "FFT SIZE").changed() {
+        s.fft_size = FFT_SIZES[fi];
+        *changed = true;
+    }
+    let windows: Vec<&str> = WindowKind::ALL.iter().map(|w| short_window(w.label())).collect();
+    let mut wi = WindowKind::ALL.iter().position(|w| w.label() == s.window).unwrap_or(0);
+    if selector(ui, skin, Id::unique("window"), row(1.0, y + 12.0, 106.0), &mut wi, &windows, "WINDOW").changed() {
+        s.window = WindowKind::ALL[wi].label().to_string();
+        *changed = true;
+    }
+    let maps: Vec<&str> = Colormap::ALL.iter().map(|c| short_map(c.label())).collect();
+    let mut mi = Colormap::ALL.iter().position(|c| c.label() == s.colormap).unwrap_or(0);
+    if selector(ui, skin, Id::unique("cmap"), row(2.0, y + 12.0, 106.0), &mut mi, &maps, "COLOURS").changed() {
+        s.colormap = Colormap::ALL[mi].label().to_string();
+        *colormap_changed = true;
+        *changed = true;
+    }
+    let qw = w / 4.0;
+    let cell = |i: f32| Rect::from_min_size(pos2(x0 + qw * i, y + 124.0), vec2(qw, 86.0));
+    let mut speed = s.rows_per_sec;
+    if knob(
+        ui,
+        skin,
+        Id::unique("speed"),
+        cell(0.0),
+        &mut speed,
+        KnobSpec { min: 2.0, max: 120.0, default: 30.0, log: true, step: 1.0, bipolar: false },
+        "SPEED",
+        |v| format!("{v:.0}/s"),
+    )
+    .changed()
+    {
+        s.rows_per_sec = speed;
+        *changed = true;
+    }
+    let mut avg = s.averaging;
+    if knob(ui, skin, Id::unique("avg"), cell(1.0), &mut avg, KnobSpec::linear(0.0, 0.95, 0.55, 0.05), "AVERAGE", |v| {
+        format!("{:.0} %", v * 100.0)
+    })
+    .changed()
+    {
+        s.averaging = avg;
+        *changed = true;
+    }
+    let mut floor = s.floor_db;
+    if knob(ui, skin, Id::unique("floor"), cell(2.0), &mut floor, KnobSpec::linear(-160.0, -40.0, -118.0, 0.5), "FLOOR", |v| {
+        format!("{v:.0} dB")
+    })
+    .changed()
+    {
+        s.floor_db = floor;
+        s.auto_levels = false;
+        *changed = true;
+    }
+    let mut range = s.range_db;
+    if knob(ui, skin, Id::unique("range"), cell(3.0), &mut range, KnobSpec::linear(20.0, 120.0, 60.0, 1.0), "RANGE", |v| {
+        format!("{v:.0} dB")
+    })
+    .changed()
+    {
+        s.range_db = range;
+        *changed = true;
+    }
+    let bw4 = (w - 3.0 * 8.0) / 4.0;
+    let by = y + 222.0;
+    let toggles: [(&str, bool); 4] = [("AUTO LVL", s.auto_levels), ("PEAK", s.peak_hold), ("FILL", s.fill), ("PERSIST", s.persistence)];
+    for (i, (name, on)) in toggles.into_iter().enumerate() {
+        let r = Rect::from_min_size(pos2(x0 + i as f32 * (bw4 + 8.0), by), vec2(bw4, 27.0));
+        if button(ui, skin, Id::unique(("disp", name)), r, name, on, ButtonStyle::Led).clicked() {
+            match i {
+                0 => s.auto_levels = !s.auto_levels,
+                1 => s.peak_hold = !s.peak_hold,
+                2 => s.fill = !s.fill,
+                _ => s.persistence = !s.persistence,
+            }
+            *changed = true;
+        }
+    }
+    y = sec.bottom() + 16.0;
+
+    // View: a zoom fader and quick buttons.
+    let remaining = rect.bottom() - y - 10.0;
+    if remaining > 60.0 {
+        let sec = Rect::from_min_size(pos2(x0, y), vec2(w, 66.0));
+        section(ui, skin, sec, "VIEW");
+        let full = span(s);
+        let (vstart, vspan) = view(s);
+        let mut z = (full / vspan).log2();
+        let fr = Rect::from_min_size(pos2(x0 + 12.0, y + 18.0), vec2(w - 150.0, 34.0));
+        if fader(ui, skin, Id::unique("zoom"), fr, &mut z, 0.0, 12.0, false).changed() {
+            let width = full / 2f64.powf(z);
+            let mid = if s.view.is_some() { vstart + vspan / 2.0 } else { s.vfo_hz };
+            display::set_view(s, mid - width / 2.0, width);
+            *changed = true;
+        }
+        skin.silk(ui.painter(), pos2(fr.center().x, fr.bottom() + 1.0), Align2::CENTER_TOP, "ZOOM", 7.5, skin.dim());
+        let r1 = Rect::from_min_size(pos2(fr.right() + 12.0, y + 20.0), vec2(56.0, 27.0));
+        if button(ui, skin, Id::unique("full"), r1, "FULL", s.view.is_none(), ButtonStyle::Led).clicked() {
+            s.view = None;
+            *changed = true;
+        }
+        let r2 = Rect::from_min_size(pos2(r1.right() + 8.0, y + 20.0), vec2(56.0, 27.0));
+        if button(ui, skin, Id::unique("ctr"), r2, "CENTRE", false, ButtonStyle::Led).clicked() {
+            s.center_hz = s.vfo_hz;
+            *changed = true;
+        }
+    }
+}
+
+fn short_window(label: &str) -> &str {
+    match label {
+        "B-HARRIS" => "B-H",
+        "NUTTALL" => "NUT",
+        "FLAT-TOP" => "FLAT",
+        other => other,
+    }
+}
+
+fn short_map(label: &str) -> &str {
+    match label {
+        "SUBFLOOR" => "SF",
+        "THEME" => "THM",
+        "TURBO" => "TRB",
+        "VIRIDIS" => "VIR",
+        "MAGMA" => "MAG",
+        "INFERNO" => "INF",
+        "GREY" => "GRY",
+        other => other,
+    }
+}
+
+// MARK: The status strip
+
+pub fn status(ui: &Ui, skin: &mut Skin, rect: Rect, s: &Settings, radio: &Radio, theme_name: &str, fps: f32) {
+    skin.push(
+        Widget::new(Kind::Panel, skin.px(rect))
+            .c1(rgba(super::super::theme::mix(skin.pal.face, [0.0; 3], 0.25), 1.0))
+            .c2([0.6, 0.4, 0.0, 0.0])
+            .seed(5),
+    );
+    let p = ui.painter();
+    let y = rect.center().y;
+    let st = radio.stats;
+    let left = format!(
+        "DEMO BAND  ·  {}  ·  {:.2} MS/s  ·  FFT {}  ·  {:.0} FFT/s  ·  {} rows/s",
+        if s.running { "RUNNING" } else { "STOPPED" },
+        st.samples_per_s / 1e6,
+        s.fft_size,
+        st.ffts_per_s,
+        s.rows_per_sec.round()
+    );
+    p.text(pos2(rect.left() + 12.0, y), Align2::LEFT_CENTER, left, egui::FontId::monospace(10.0), c32(skin.dim()));
+    let right = format!("{theme_name}  ·  {fps:.0} fps  ·  F12 stats  ·  ? keys");
+    p.text(pos2(rect.right() - 12.0, y), Align2::RIGHT_CENTER, right, egui::FontId::monospace(10.0), c32(skin.dim()));
+    if st.dropped_samples > 0 {
+        p.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            format!("dropped {} samples", st.dropped_samples),
+            egui::FontId::monospace(10.0),
+            c32(skin.pal.red),
+        );
+    }
+}

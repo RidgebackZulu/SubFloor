@@ -1,0 +1,21 @@
+[package]
+name = "sf-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "subfloor-native"
+path = "src/main.rs"
+
+[dependencies]
+sf-dsp = { path = "../sf-dsp" }
+sf-gfx = { path = "../sf-gfx" }
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+png.workspace = true
+serde.workspace = true
+toml.workspace = true

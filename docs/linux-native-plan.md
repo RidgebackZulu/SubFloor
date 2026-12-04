@@ -5,6 +5,14 @@ Swift engine with a web page for its window. The replacement is written from the
 draws everything on the GPU, and exposes every control on the RSP and the receiver that matters in
 practice. The Mac app is not affected.
 
+## Status
+
+- **Decisions:** Rust; SDRplay only for now. The target is a MacBook Pro with a Radeon Pro 5500M
+  (4 GB) driving a 3072×1920 Retina display at 60 Hz, at 2× scaling.
+- **M0 is built** (`linux/`, see [linux/README.md](../linux/README.md)): the GPU display, a
+  realistic front panel, the demo band, the theme and the performance overlay.
+- **Next is M1:** the SDRplay API, loaded at run time.
+
 ## 1. Why rewrite, and what "done" looks like
 
 The current Linux port works, but its window is a browser page. Canvas 2D drawing, base64 spectrum
