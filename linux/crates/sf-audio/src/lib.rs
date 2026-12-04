@@ -6,6 +6,10 @@
 //! The receiver pushes audio in bursts (one per IQ block); a playback thread writes it out in 10 ms
 //! pieces at the sound card's pace. A jitter buffer between them absorbs the bursts and the drift
 //! between the radio's clock and the sound card's.
+//!
+//! The server's own buffer is capped (MAX_SERVER_MS) and its latency watched: if audio ever piles
+//! up there (a server that takes writes before it starts playing), the backlog is dropped, so what
+//! you hear stays live. Connecting, the first sound and any such correction are logged to stderr.
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -21,6 +25,10 @@ const PREBUFFER: usize = 2_880;
 /// More than this queued (a stall, or clock drift over hours) is cut back to TRIM_TO.
 const OVERFULL: usize = 14_400;
 const TRIM_TO: usize = 3_840;
+/// The most audio the server may hold for us, ms.
+const MAX_SERVER_MS: usize = 250;
+/// Server latency above this (twice running) means a backlog: it is flushed.
+const FLUSH_ABOVE_MS: f32 = 500.0;
 
 #[repr(C)]
 struct SampleSpec {
@@ -54,6 +62,8 @@ type NewFn = unsafe extern "C" fn(
 ) -> *mut c_void;
 type WriteFn = unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_int) -> c_int;
 type FreeFn = unsafe extern "C" fn(*mut c_void);
+type LatencyFn = unsafe extern "C" fn(*mut c_void, *mut c_int) -> u64;
+type FlushFn = unsafe extern "C" fn(*mut c_void, *mut c_int) -> c_int;
 type StrErrorFn = unsafe extern "C" fn(c_int) -> *const c_char;
 
 struct Pulse {
@@ -62,6 +72,8 @@ struct Pulse {
     new: NewFn,
     write: WriteFn,
     free: FreeFn,
+    latency: Option<LatencyFn>,
+    flush: Option<FlushFn>,
     strerror: Option<StrErrorFn>,
 }
 
@@ -75,8 +87,10 @@ impl Pulse {
             let new = *simple.get::<NewFn>(b"pa_simple_new\0").map_err(|e| e.to_string())?;
             let write = *simple.get::<WriteFn>(b"pa_simple_write\0").map_err(|e| e.to_string())?;
             let free = *simple.get::<FreeFn>(b"pa_simple_free\0").map_err(|e| e.to_string())?;
+            let latency = simple.get::<LatencyFn>(b"pa_simple_get_latency\0").ok().map(|f| *f);
+            let flush = simple.get::<FlushFn>(b"pa_simple_flush\0").ok().map(|f| *f);
             let strerror = pulse.as_ref().and_then(|p| p.get::<StrErrorFn>(b"pa_strerror\0").ok().map(|s| *s));
-            Ok(Self { _simple: simple, _pulse: pulse, new, write, free, strerror })
+            Ok(Self { _simple: simple, _pulse: pulse, new, write, free, latency, flush, strerror })
         }
     }
 
@@ -99,6 +113,10 @@ pub struct AudioStatus {
     pub underruns: u64,
     /// Audio queued, ms.
     pub buffered_ms: f32,
+    /// The sound server's latency for our stream, ms (None until it is known).
+    pub server_ms: Option<f32>,
+    /// Waiting for the sound server to accept the stream.
+    pub connecting: bool,
 }
 
 struct Shared {
@@ -108,6 +126,9 @@ struct Shared {
     error: Mutex<Option<String>>,
     underruns: AtomicU64,
     volume: AtomicU32,
+    /// Server latency, ms, as f32 bits (NaN: unknown).
+    server_ms: AtomicU32,
+    connecting: AtomicBool,
 }
 
 /// The audio output. Dropping it stops playback.
@@ -127,6 +148,8 @@ impl AudioOut {
             error: Mutex::new(None),
             underruns: AtomicU64::new(0),
             volume: AtomicU32::new(0.5f32.to_bits()),
+            server_ms: AtomicU32::new(f32::NAN.to_bits()),
+            connecting: AtomicBool::new(false),
         });
         let thread = enabled.then(|| {
             let s = shared.clone();
@@ -165,6 +188,8 @@ impl AudioOut {
             error: self.shared.error.lock().unwrap().clone(),
             underruns: self.shared.underruns.load(Ordering::Relaxed),
             buffered_ms: self.shared.queue.lock().unwrap().len() as f32 / RATE as f32 * 1000.0,
+            server_ms: Some(f32::from_bits(self.shared.server_ms.load(Ordering::Relaxed))).filter(|v| v.is_finite()),
+            connecting: self.shared.connecting.load(Ordering::Relaxed),
         }
     }
 }
@@ -178,7 +203,13 @@ impl Drop for AudioOut {
     }
 }
 
+/// A line on stderr, with the time since the audio thread started.
+fn log(start: std::time::Instant, what: &str) {
+    eprintln!("subfloor: audio {:6.2} s: {what}", start.elapsed().as_secs_f32());
+}
+
 fn run(s: Arc<Shared>) {
+    let start = std::time::Instant::now();
     let pulse = match Pulse::load() {
         Ok(p) => p,
         Err(e) => {
@@ -189,17 +220,22 @@ fn run(s: Arc<Shared>) {
     let app = CString::new("SubFloor").unwrap();
     let stream = CString::new("Receiver").unwrap();
     let spec = SampleSpec { format: PA_SAMPLE_FLOAT32LE, rate: RATE, channels: 1 };
-    // 40 ms in the server: low enough to feel immediate when tuning.
+    // 40 ms in the server: low enough to feel immediate when tuning. Never more than
+    // MAX_SERVER_MS: an unbounded buffer could fill with seconds of silence before playback starts.
     let attr = BufferAttr {
-        maxlength: u32::MAX,
+        maxlength: (RATE as usize * 4 * MAX_SERVER_MS / 1000) as u32,
         tlength: (RATE as usize * 4 / 100 * 4) as u32,
         prebuf: u32::MAX,
         minreq: u32::MAX,
         fragsize: u32::MAX,
     };
     let mut chunk = [0f32; CHUNK];
+    let mut heard = false;
     while !s.quit.load(Ordering::Relaxed) {
         let mut err: c_int = 0;
+        log(start, "connecting to the sound server");
+        s.connecting.store(true, Ordering::Relaxed);
+        let asked = std::time::Instant::now();
         let handle = unsafe {
             (pulse.new)(
                 std::ptr::null(),
@@ -213,15 +249,21 @@ fn run(s: Arc<Shared>) {
                 &mut err,
             )
         };
+        s.connecting.store(false, Ordering::Relaxed);
         if handle.is_null() {
-            *s.error.lock().unwrap() = Some(format!("no sound server ({})", pulse.describe(err)));
+            let e = format!("no sound server ({})", pulse.describe(err));
+            log(start, &e);
+            *s.error.lock().unwrap() = Some(e);
             s.playing.store(false, Ordering::Relaxed);
             std::thread::sleep(Duration::from_secs(2));
             continue;
         }
+        log(start, &format!("connected (the server took {:.2} s to accept the stream)", asked.elapsed().as_secs_f32()));
         *s.error.lock().unwrap() = None;
         s.playing.store(true, Ordering::Relaxed);
         let mut primed = false;
+        let mut checked = std::time::Instant::now();
+        let mut high = 0;
         while !s.quit.load(Ordering::Relaxed) {
             {
                 let mut q = s.queue.lock().unwrap();
@@ -248,11 +290,39 @@ fn run(s: Arc<Shared>) {
             let mut werr: c_int = 0;
             let ok = unsafe { (pulse.write)(handle, chunk.as_ptr() as *const c_void, CHUNK * 4, &mut werr) };
             if ok < 0 {
-                *s.error.lock().unwrap() = Some(format!("sound server went away ({})", pulse.describe(werr)));
+                let e = format!("sound server went away ({})", pulse.describe(werr));
+                log(start, &e);
+                *s.error.lock().unwrap() = Some(e);
                 break;
+            }
+            if !heard && chunk.iter().any(|v| *v != 0.0) {
+                heard = true;
+                log(start, "first sound sent to the server");
+            }
+            // Watch the server's latency; drop a backlog if one builds up.
+            if checked.elapsed() >= Duration::from_millis(500)
+                && let Some(latency) = pulse.latency
+            {
+                checked = std::time::Instant::now();
+                let mut lerr: c_int = 0;
+                let us = unsafe { latency(handle, &mut lerr) };
+                if us != u64::MAX {
+                    let ms = us as f32 / 1000.0;
+                    s.server_ms.store(ms.to_bits(), Ordering::Relaxed);
+                    high = if ms > FLUSH_ABOVE_MS { high + 1 } else { 0 };
+                    if high >= 2
+                        && let Some(flush) = pulse.flush
+                    {
+                        log(start, &format!("the server held {ms:.0} ms of audio: dropping it to stay live"));
+                        let mut ferr: c_int = 0;
+                        unsafe { flush(handle, &mut ferr) };
+                        high = 0;
+                    }
+                }
             }
         }
         s.playing.store(false, Ordering::Relaxed);
+        s.server_ms.store(f32::NAN.to_bits(), Ordering::Relaxed);
         unsafe { (pulse.free)(handle) };
     }
 }

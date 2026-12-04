@@ -832,7 +832,11 @@ pub fn status(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Ra
     let audio = radio.listener.audio_status();
     let audio_text = match &audio.error {
         Some(e) => format!("AUDIO: {e}"),
-        None if audio.playing => format!("AUDIO {:.0} ms", audio.buffered_ms),
+        None if audio.playing => match audio.server_ms {
+            Some(server) => format!("AUDIO {:.0} + {server:.0} ms", audio.buffered_ms),
+            None => format!("AUDIO {:.0} ms", audio.buffered_ms),
+        },
+        None if audio.connecting => "AUDIO: connecting to the sound server".into(),
         None => "AUDIO: starting".into(),
     };
     let left = format!(
