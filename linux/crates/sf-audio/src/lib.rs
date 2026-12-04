@@ -27,8 +27,13 @@ const OVERFULL: usize = 14_400;
 const TRIM_TO: usize = 3_840;
 /// The most audio the server may hold for us, ms.
 const MAX_SERVER_MS: usize = 250;
-/// Server latency above this (twice running) means a backlog: it is flushed.
-const FLUSH_ABOVE_MS: f32 = 500.0;
+/// Server latency this far above the lowest seen on the connection (twice running) means a
+/// backlog, and it is flushed. A device's own steady latency is never flushed.
+const BACKLOG_MS: f32 = 400.0;
+/// Server latency above this is a backlog whatever the device.
+const BACKLOG_CAP_MS: f32 = 2_000.0;
+/// No write taken for this long: the server's output is not running.
+const STALL_MS: u64 = 2_000;
 
 #[repr(C)]
 struct SampleSpec {
@@ -117,6 +122,9 @@ pub struct AudioStatus {
     pub server_ms: Option<f32>,
     /// Waiting for the sound server to accept the stream.
     pub connecting: bool,
+    /// Seconds since the server last took audio, when it has stopped taking it (its output device
+    /// is not running).
+    pub stalled_s: Option<f32>,
 }
 
 struct Shared {
@@ -129,6 +137,25 @@ struct Shared {
     /// Server latency, ms, as f32 bits (NaN: unknown).
     server_ms: AtomicU32,
     connecting: AtomicBool,
+    epoch: std::time::Instant,
+    /// When the server last took a write, ms since `epoch`.
+    last_write_ms: AtomicU64,
+    stall_logged: AtomicBool,
+}
+
+impl Shared {
+    fn now_ms(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
+    }
+
+    /// How long the server has not taken audio, ms, while connected.
+    fn stalled_ms(&self) -> Option<u64> {
+        if !self.playing.load(Ordering::Relaxed) {
+            return None;
+        }
+        let idle = self.now_ms().saturating_sub(self.last_write_ms.load(Ordering::Relaxed));
+        (idle >= STALL_MS).then_some(idle)
+    }
 }
 
 /// The audio output. Dropping it stops playback.
@@ -150,6 +177,9 @@ impl AudioOut {
             volume: AtomicU32::new(0.5f32.to_bits()),
             server_ms: AtomicU32::new(f32::NAN.to_bits()),
             connecting: AtomicBool::new(false),
+            epoch: std::time::Instant::now(),
+            last_write_ms: AtomicU64::new(0),
+            stall_logged: AtomicBool::new(false),
         });
         let thread = enabled.then(|| {
             let s = shared.clone();
@@ -174,6 +204,17 @@ impl AudioOut {
         // A perceptual curve: the knob's middle is about −20 dB.
         let v = f32::from_bits(self.shared.volume.load(Ordering::Relaxed));
         let gain = if v <= 0.0 { 0.0 } else { 10f32.powf((v - 1.0) * 2.0) };
+        if let Some(idle) = self.shared.stalled_ms()
+            && !self.shared.stall_logged.swap(true, Ordering::Relaxed)
+        {
+            log(
+                self.shared.epoch,
+                &format!(
+                    "the sound server has taken no audio for {:.1} s: its output device is not running (asleep or stuck)",
+                    idle as f32 / 1000.0
+                ),
+            );
+        }
         let mut q = self.shared.queue.lock().unwrap();
         q.extend(audio.iter().map(|x| (x * gain).clamp(-1.0, 1.0)));
         if q.len() > OVERFULL {
@@ -190,6 +231,7 @@ impl AudioOut {
             buffered_ms: self.shared.queue.lock().unwrap().len() as f32 / RATE as f32 * 1000.0,
             server_ms: Some(f32::from_bits(self.shared.server_ms.load(Ordering::Relaxed))).filter(|v| v.is_finite()),
             connecting: self.shared.connecting.load(Ordering::Relaxed),
+            stalled_s: self.shared.stalled_ms().map(|ms| ms as f32 / 1000.0),
         }
     }
 }
@@ -209,7 +251,7 @@ fn log(start: std::time::Instant, what: &str) {
 }
 
 fn run(s: Arc<Shared>) {
-    let start = std::time::Instant::now();
+    let start = s.epoch;
     let pulse = match Pulse::load() {
         Ok(p) => p,
         Err(e) => {
@@ -264,6 +306,10 @@ fn run(s: Arc<Shared>) {
         let mut primed = false;
         let mut checked = std::time::Instant::now();
         let mut high = 0;
+        // The lowest latency seen on this connection: the device's own, plus our share.
+        let mut floor = f32::INFINITY;
+        let mut logged_ms = f32::NAN;
+        s.last_write_ms.store(s.now_ms(), Ordering::Relaxed);
         while !s.quit.load(Ordering::Relaxed) {
             {
                 let mut q = s.queue.lock().unwrap();
@@ -289,6 +335,12 @@ fn run(s: Arc<Shared>) {
             // Blocks until the server has room: this paces the loop to the sound card.
             let mut werr: c_int = 0;
             let ok = unsafe { (pulse.write)(handle, chunk.as_ptr() as *const c_void, CHUNK * 4, &mut werr) };
+            let now = s.now_ms();
+            let waited = now.saturating_sub(s.last_write_ms.swap(now, Ordering::Relaxed));
+            if waited >= STALL_MS {
+                log(start, &format!("the sound server took audio again after {:.1} s", waited as f32 / 1000.0));
+                s.stall_logged.store(false, Ordering::Relaxed);
+            }
             if ok < 0 {
                 let e = format!("sound server went away ({})", pulse.describe(werr));
                 log(start, &e);
@@ -309,11 +361,17 @@ fn run(s: Arc<Shared>) {
                 if us != u64::MAX {
                     let ms = us as f32 / 1000.0;
                     s.server_ms.store(ms.to_bits(), Ordering::Relaxed);
-                    high = if ms > FLUSH_ABOVE_MS { high + 1 } else { 0 };
+                    if !((ms - logged_ms).abs() < 150.0) {
+                        log(start, &format!("the server's latency is {ms:.0} ms"));
+                        logged_ms = ms;
+                    }
+                    let backlog = ms > floor + BACKLOG_MS || ms > BACKLOG_CAP_MS;
+                    floor = floor.min(ms);
+                    high = if backlog { high + 1 } else { 0 };
                     if high >= 2
                         && let Some(flush) = pulse.flush
                     {
-                        log(start, &format!("the server held {ms:.0} ms of audio: dropping it to stay live"));
+                        log(start, &format!("the server held {ms:.0} ms of audio (usually {floor:.0}): dropping the backlog"));
                         let mut ferr: c_int = 0;
                         unsafe { flush(handle, &mut ferr) };
                         high = 0;

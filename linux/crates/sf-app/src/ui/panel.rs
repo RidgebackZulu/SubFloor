@@ -832,6 +832,9 @@ pub fn status(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Ra
     let audio = radio.listener.audio_status();
     let audio_text = match &audio.error {
         Some(e) => format!("AUDIO: {e}"),
+        None if audio.stalled_s.is_some() => {
+            format!("AUDIO: waiting for the sound device to play ({:.0} s)", audio.stalled_s.unwrap_or(0.0))
+        }
         None if audio.playing => match audio.server_ms {
             Some(server) => format!("AUDIO {:.0} + {server:.0} ms", audio.buffered_ms),
             None => format!("AUDIO {:.0} ms", audio.buffered_ms),
