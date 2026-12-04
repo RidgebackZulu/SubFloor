@@ -1,4 +1,8 @@
+#if canImport(AVFoundation)
 @preconcurrency import AVFoundation
+#else
+import Recording
+#endif
 import Foundation
 
 /// One WAV-encoded slice of a recording, ready to upload.
@@ -100,6 +104,40 @@ public enum TranscriptionAudio {
         return d
     }
 
+    #if !canImport(AVFoundation)
+    /// Linux: decodes the file (`AudioFileReader`), mixes it to mono and resamples it to 16 kHz with a
+    /// windowed-sinc low-pass, so nothing above 8 kHz folds into the speech band.
+    private static func samples16k(url: URL) throws -> [Float] {
+        let file = try AudioFileReader(url: url)
+        return resample(file.mono(mix: true), from: file.sampleRate, to: sampleRate)
+    }
+
+    static func resample(_ x: [Float], from inRate: Double, to outRate: Double) -> [Float] {
+        guard inRate > 0, !x.isEmpty else { return [] }
+        if inRate == outRate { return x }
+        let ratio = outRate / inRate
+        let cutoff = min(1, ratio) * 0.95          // of the input Nyquist
+        let half = 16                               // taps each side, at the output's scale
+        let reach = Int((Double(half) / min(1, ratio)).rounded(.up))
+        let count = Int((Double(x.count) * ratio).rounded(.down))
+        var out = [Float](repeating: 0, count: count)
+        for i in 0..<count {
+            let t = Double(i) / ratio
+            let centre = Int(t)
+            var acc = 0.0, weight = 0.0
+            for k in max(0, centre - reach)...min(x.count - 1, centre + reach) {
+                let d = t - Double(k)
+                let a = d * cutoff
+                let sinc = abs(a) < 1e-9 ? 1 : sin(Double.pi * a) / (Double.pi * a)
+                let w = 0.5 + 0.5 * cos(Double.pi * d / Double(reach + 1))   // Hann
+                acc += Double(x[k]) * sinc * w
+                weight += sinc * w
+            }
+            out[i] = weight != 0 ? Float(acc / weight) : 0
+        }
+        return out
+    }
+    #else
     /// Streams the file through an `AVAudioConverter` to 16 kHz mono Float32.
     private static func samples16k(url: URL) throws -> [Float] {
         let file = try AVAudioFile(forReading: url)
@@ -141,6 +179,7 @@ public enum TranscriptionAudio {
         }
         return result
     }
+    #endif
 }
 
 /// Why a recording could not be read for transcription.

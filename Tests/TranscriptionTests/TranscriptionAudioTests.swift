@@ -1,4 +1,8 @@
+#if canImport(AVFoundation)
 import AVFoundation
+#else
+import Recording
+#endif
 import Foundation
 import Testing
 @testable import Transcription
@@ -100,6 +104,7 @@ private enum Failure: Error { case notChunks(PreparedAudio) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let flac = dir.appendingPathComponent("a.flac")
+        #if canImport(AVFoundation)
         let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)!
         let settings: [String: Any] = [AVFormatIDKey: kAudioFormatFLAC, AVSampleRateKey: 48_000,
                                        AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 24]
@@ -110,6 +115,14 @@ private enum Failure: Error { case notChunks(PreparedAudio) }
             for i in 0..<96_000 { buffer.floatChannelData![0][i] = 0.3 * sin(2 * .pi * 440 * Float(i) / 48_000) }
             try file.write(from: buffer)
         }
+        #else
+        let file = try CoreAudioFile(url: flac, layout: StreamLayout(sampleRate: 48_000, channels: 1, sampleFormat: .int24), format: .flac)
+        let floats = (0..<96_000).map { 0.3 * sin(2 * .pi * 440 * Float($0) / 48_000) }
+        var raw = [UInt8](repeating: 0, count: floats.count * 3)
+        floats.withUnsafeBufferPointer { f in raw.withUnsafeMutableBytes { SampleConverter(format: .int24).convert(f, into: $0) } }
+        try raw.withUnsafeBytes { try file.write($0) }
+        try file.finalize()
+        #endif
         let c = try chunks(try TranscriptionAudio.prepare(url: flac))
         #expect(c.count == 1)
         #expect(abs(c[0].seconds - 2.0) < 0.01)

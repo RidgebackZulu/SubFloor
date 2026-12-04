@@ -1,4 +1,6 @@
+#if canImport(AVFoundation)
 import AVFoundation
+#endif
 import Foundation
 import Synchronization
 import Testing
@@ -12,6 +14,7 @@ private func tempDir() -> URL {
 
 /// Writes a 48 kHz mono float WAV whose sample `i` is `sample(i)`, one second at a time so a long file never sits in memory.
 private func writeWAV(_ url: URL, seconds: Int, sample: (Int) -> Float) throws {
+    #if canImport(AVFoundation)
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)!
     let file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
     let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000)!
@@ -21,6 +24,15 @@ private func writeWAV(_ url: URL, seconds: Int, sample: (Int) -> Float) throws {
         for i in 0..<48_000 { out[i] = sample(s * 48_000 + i) }
         try file.write(from: buffer)
     }
+    #else
+    let file = try WAVFile(url: url, layout: StreamLayout(sampleRate: 48_000, channels: 1, sampleFormat: .float32))
+    var second = [Float](repeating: 0, count: 48_000)
+    for s in 0..<seconds {
+        for i in 0..<48_000 { second[i] = sample(s * 48_000 + i) }
+        try second.withUnsafeBytes { try file.write($0) }
+    }
+    try file.finalize()
+    #endif
 }
 
 /// A 48 kHz mono 16-bit WAV of silence, as a header and a sparse file: it takes no time or disk to make, however long.
@@ -58,6 +70,7 @@ private func writeToneThenSilence(_ url: URL) throws {
     @Test func readsFLAC() async throws {
         let dir = tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let flac = dir.appendingPathComponent("a.flac")
+        #if canImport(AVFoundation)
         let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)!
         let settings: [String: Any] = [AVFormatIDKey: kAudioFormatFLAC, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 24]
         do {
@@ -67,6 +80,9 @@ private func writeToneThenSilence(_ url: URL) throws {
             for i in 0..<48_000 { buffer.floatChannelData![0][i] = i < 24_000 ? 0.25 : 0 }
             try file.write(from: buffer)
         }
+        #else
+        try writeLinuxFLAC(flac) { $0 < 24_000 ? 0.25 : 0 }
+        #endif
         let p = try await WaveformPeaks.load(audioFile: flac, cacheFolder: dir.appendingPathComponent("cache"))
         #expect(p.peaks.count == 100); #expect(p.frames == 48_000)
         #expect(p.peaks[0..<50].allSatisfy { abs(Int($0) - 64) <= 1 })
@@ -204,3 +220,16 @@ private func writeToneThenSilence(_ url: URL) throws {
         }
     }
 }
+
+#if !canImport(AVFoundation)
+/// One second of 48 kHz mono 24-bit FLAC through the recorder's own FLAC writer (the `flac` tool).
+func writeLinuxFLAC(_ url: URL, sample: (Int) -> Float) throws {
+    let layout = StreamLayout(sampleRate: 48_000, channels: 1, sampleFormat: .int24)
+    let file = try CoreAudioFile(url: url, layout: layout, format: .flac)
+    let floats = (0..<48_000).map(sample)
+    var raw = [UInt8](repeating: 0, count: floats.count * 3)
+    floats.withUnsafeBufferPointer { f in raw.withUnsafeMutableBytes { SampleConverter(format: .int24).convert(f, into: $0) } }
+    try raw.withUnsafeBytes { try file.write($0) }
+    try file.finalize()
+}
+#endif

@@ -1,4 +1,6 @@
+#if canImport(AudioToolbox)
 import AudioToolbox
+#endif
 import DSPCore
 import Foundation
 import Testing
@@ -257,6 +259,12 @@ private enum AppStyleName {
         #expect(SigMFFile.datatype(StreamLayout(sampleRate: 1, channels: 1, sampleFormat: .int16)) == "ri16_le")
     }
 
+    #if !canImport(AudioToolbox)
+    /// Linux: decodes `url` to floats with the `flac` or `ffmpeg` tool (`AudioFileReader`).
+    private func decode(_ url: URL, channels: Int) throws -> [Float] {
+        try AudioFileReader(url: url).samples
+    }
+    #else
     /// Decodes `url` to floats with ExtAudioFile.
     private func decode(_ url: URL, channels: Int) throws -> [Float] {
         var ref: ExtAudioFileRef?
@@ -282,6 +290,7 @@ private enum AppStyleName {
         }
         return out
     }
+    #endif
 
     @Test(arguments: [FileFormat.flac, .alac], [SampleFormat.int16, .int24])
     func losslessEncodersRoundTripExactly(format: FileFormat, sampleFormat: SampleFormat) throws {

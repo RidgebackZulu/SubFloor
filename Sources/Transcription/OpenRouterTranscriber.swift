@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Sends one request and returns the raw reply. A seam so tests can script replies and never touch
 /// the network.

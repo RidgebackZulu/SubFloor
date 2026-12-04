@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Why a translation was discarded. Neither case contains the API key.
 public enum TranslationError: Error, Equatable, Sendable {
@@ -148,7 +151,9 @@ public struct OpenRouterTranslator: Sendable {
     /// The content without one Markdown code fence around it: a leading ``` or ```json line and a trailing ``` line,
     /// which some models add despite being asked for JSON only. Anything else is left as it is.
     static func unfenced(_ content: String) -> String {
-        var lines = content.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")
+        // Split on Characters, not "\n": "\r\n" is one Character, which Linux's Foundation does not split on "\n".
+        var lines = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
         guard let first = lines.first?.trimmingCharacters(in: .whitespacesAndNewlines), first.hasPrefix("```") else { return content }
         let label = first.dropFirst(3).trimmingCharacters(in: .whitespacesAndNewlines)
         guard label.isEmpty || label.lowercased() == "json" else { return content }

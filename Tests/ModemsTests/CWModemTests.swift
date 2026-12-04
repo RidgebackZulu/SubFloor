@@ -135,7 +135,9 @@ private func parallel<T>(_ count: Int, _ job: @Sendable (Int) -> T) -> [T] {
     _ = run(decoder, audio)
     #expect(decoder.submode == "CW 25WPM" || decoder.submode == "CW 24WPM" || decoder.submode == "CW 26WPM")
     #expect(decoder.constellation().isEmpty)
-    #expect(ModemCatalog.streaming(.cw) != nil)
+    // Compared outside #expect: reflecting an optional metatype crashes swift-testing on Linux.
+    let found = ModemCatalog.streaming(.cw) != nil
+    #expect(found)
 }
 
 @Test func afcPullsTowardTrueFrequency() {

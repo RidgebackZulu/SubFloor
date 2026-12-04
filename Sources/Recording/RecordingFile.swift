@@ -1,5 +1,23 @@
+#if canImport(AudioToolbox)
 import AudioToolbox
+#endif
 import Foundation
+
+#if canImport(Glibc)
+import Glibc
+/// The POSIX calls `RawFile` makes, under the names it uses on macOS.
+private enum Darwin {
+    static func open(_ path: String, _ flags: Int32, _ mode: mode_t) -> Int32 { Glibc.open(path, flags, mode) }
+    @discardableResult static func close(_ fd: Int32) -> Int32 { Glibc.close(fd) }
+    static func write(_ fd: Int32, _ p: UnsafeRawPointer?, _ n: Int) -> Int { Glibc.write(fd, p, n) }
+    static func pwrite(_ fd: Int32, _ p: UnsafeRawPointer?, _ n: Int, _ offset: off_t) -> Int { Glibc.pwrite(fd, p, n, offset) }
+}
+#endif
+
+#if !canImport(AudioToolbox)
+/// CoreAudio's status code type, for `RecordingError.coreAudio` (Linux: an encoder's exit status).
+public typealias OSStatus = Int32
+#endif
 
 public enum RecordingError: Error, CustomStringConvertible {
     case io(String)
@@ -223,6 +241,7 @@ public final class SigMFFile: RecordingFile {
     }
 }
 
+#if canImport(AudioToolbox)
 /// FLAC or Apple Lossless through `ExtAudioFile`: the client format is the layout's integer LPCM, so
 /// the encoder sees exactly the samples the recorder produced.
 public final class CoreAudioFile: RecordingFile {
@@ -294,3 +313,4 @@ public final class CoreAudioFile: RecordingFile {
         guard status == noErr else { throw RecordingError.coreAudio(status, "Closing \(url.lastPathComponent)") }
     }
 }
+#endif

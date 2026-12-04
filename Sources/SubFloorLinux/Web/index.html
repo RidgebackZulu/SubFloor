@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SubFloor</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header id="bar">
+  <button id="power" class="key" title="Start / stop the radio (Space)">⏻</button>
+  <div id="freq" title="Click and type a frequency (F). ←/→ tune, ↑/↓ ×10">
+    <span id="freqText">—</span><input id="freqInput" spellcheck="false" autocomplete="off" hidden>
+    <span class="unit">MHz</span>
+  </div>
+  <div class="group" id="modes" title="Mode (M cycles)"></div>
+  <label class="field" title="Passband width ([ and ])"><span class="lbl">BW</span> <input id="bw" type="number" step="100"><span class="unit">Hz</span></label>
+  <label class="field" title="Receiver AGC"><span class="lbl">AGC</span>
+    <select id="agc"><option>off</option><option>fast</option><option>medium</option><option>slow</option></select>
+  </label>
+  <div class="field" title="Squelch (Q toggles)">
+    <button id="sqlOn" class="toggle">SQL</button>
+    <input id="sql" type="range" min="-140" max="-10" step="1">
+    <span id="sqlText" class="num">—</span>
+  </div>
+  <div class="field" title="Noise reduction (N)">
+    <button id="nrOn" class="toggle">NR</button>
+  </div>
+  <div class="field" title="Volume (- / =)">
+    <span class="lbl">VOL</span><input id="vol" type="range" min="0" max="1" step="0.01">
+  </div>
+  <div id="meter" title="Signal level in the passband"><div id="meterFill"></div><span id="meterText">—</span></div>
+  <div class="group" id="rec">
+    <button data-rec="audio" class="rec" title="Record audio (R)">● Audio</button>
+    <button data-rec="iq" class="rec" title="Record IQ (I)">● IQ</button>
+    <button id="autoRec" class="toggle" title="Auto-record when the squelch opens (A)">Auto</button>
+  </div>
+  <div class="spacer"></div>
+  <span id="source" class="pill" title="Signal source (Settings)">—</span>
+  <span id="utc" class="num" title="UTC">--:--:--Z</span>
+  <button id="panelBtn" class="key" title="Side panel (Tab)">☰</button>
+</header>
+
+<main id="main">
+  <section id="display">
+    <canvas id="spectrum"></canvas>
+    <canvas id="axis"></canvas>
+    <canvas id="waterfall"></canvas>
+    <canvas id="overlay"></canvas>
+    <div id="hover" hidden></div>
+  </section>
+  <aside id="panel">
+    <nav id="tabs">
+      <button data-tab="decodes" class="tab active">Decodes</button>
+      <button data-tab="bookmarks" class="tab">Bookmarks</button>
+      <button data-tab="recordings" class="tab">Recordings</button>
+      <button data-tab="settings" class="tab">Settings</button>
+    </nav>
+    <div id="tab-decodes" class="pane">
+      <div class="row">
+        <select id="modemMode" title="Digital mode to decode in the passband (D)"></select>
+        <button id="modemAuto" class="toggle" title="Identify modes automatically">Auto-ID</button>
+        <button id="modemClear" title="Clear decodes">Clear</button>
+      </div>
+      <p id="modemHint" class="hint"></p>
+      <table id="decodes"><tbody></tbody></table>
+    </div>
+    <div id="tab-bookmarks" class="pane" hidden>
+      <div class="row"><input id="bmName" placeholder="Name (B adds the VFO)"><button id="bmAdd">Add</button></div>
+      <input id="bmFilter" placeholder="Filter">
+      <ul id="bookmarks" class="list"></ul>
+    </div>
+    <div id="tab-recordings" class="pane" hidden>
+      <div class="row"><span id="recFolder" class="hint"></span><button id="openFolder">Open folder</button></div>
+      <audio id="player" controls preload="none"></audio>
+      <ul id="recordings" class="list"></ul>
+    </div>
+    <div id="tab-settings" class="pane" hidden>
+      <h3>Source</h3>
+      <div class="row">
+        <select id="srcKind"><option value="sdrplay">SDRplay RSP</option><option value="demo">Demo signal</option><option value="file">IQ file</option></select>
+        <button id="srcApply">Use</button>
+      </div>
+      <div class="row" id="srcFileRow"><input id="srcPath" placeholder="~/Music/SubFloor/…IQ….wav"><input id="srcCenter" type="number" placeholder="Centre Hz"></div>
+      <p id="srcNote" class="hint"></p>
+      <h3>SDRplay</h3>
+      <label class="line">LNA state <input id="lna" type="range" min="0" max="9" step="1"><span id="lnaText" class="num"></span></label>
+      <label class="line">IF gain reduction <input id="gr" type="range" min="20" max="59" step="1"><span id="grText" class="num"></span></label>
+      <label class="line"><input id="hwAgc" type="checkbox"> Hardware AGC</label>
+      <label class="line"><input id="biasT" type="checkbox"> Bias-T</label>
+      <label class="line">PPM <input id="ppm" type="number" step="0.1"></label>
+      <h3>Spectrum</h3>
+      <label class="line">FFT size <select id="fft"></select></label>
+      <label class="line">Frames/s <input id="fps" type="range" min="5" max="60" step="1"><span id="fpsText" class="num"></span></label>
+      <label class="line">Averaging <input id="avg" type="range" min="0" max="0.95" step="0.05"></label>
+      <label class="line">Waterfall contrast <input id="contrast" type="range" min="30" max="110" step="1"><span id="contrastText" class="num"></span></label>
+      <h3>Audio</h3>
+      <label class="line">Noise reduction <input id="nrStrength" type="range" min="0" max="1" step="0.05"></label>
+      <label class="line">CW pitch <input id="cwPitch" type="number" step="10" min="300" max="1200"><span class="unit">Hz</span></label>
+      <h3>Recording</h3>
+      <label class="line">Audio as <select id="audioFormat"><option value="flac">FLAC</option><option value="wav">WAV</option><option value="alac">Apple Lossless</option></select></label>
+      <label class="line">IQ as <select id="iqFormat"><option value="wav">WAV</option><option value="sigmf">SigMF</option></select></label>
+      <label class="line">Pre-roll <input id="preRoll" type="range" min="5" max="120" step="5"><span id="preRollText" class="num"></span></label>
+      <p id="flacNote" class="hint"></p>
+      <h3>Keys</h3>
+      <p class="hint keys">Space start/stop · F frequency · ←/→ tune · ↑/↓ tune ×10 · M mode · [ ] bandwidth · Q squelch · N noise reduction · −/= volume · R/I record audio/IQ · A auto-record · B bookmark · D digital mode · Z/X zoom in/out · 0 full span · Tab panel · ? help</p>
+      <div class="row"><button id="quit" class="danger">Quit SubFloor</button></div>
+    </div>
+  </aside>
+</main>
+<div id="notice" hidden><span id="noticeText"></span><button id="noticeClose">×</button></div>
+</body>
+</html>

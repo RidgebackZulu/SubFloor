@@ -83,6 +83,46 @@ click, because the save buffer never stops running. Press **Audio**, **IQ** or *
 You need an Apple Silicon Mac with macOS 15 or later. No radio yet? SubFloor runs a built-in demo
 signal around 14.1 MHz, so you can explore everything first.
 
+## 🐧 Linux and Omarchy
+
+SubFloor also runs on Linux, made for [Omarchy](https://omarchy.org) (Arch + Hyprland) and fine on
+any Arch-based system. It is the same receiver engine as the Mac app: the same demodulators, AGC,
+noise reduction, CW/PSK31/FT8/WSPR decoders and lossless recorder. Its window is a local page that
+opens as an Omarchy web app, and it wears your Omarchy theme, changing when you switch themes.
+
+```bash
+git clone https://github.com/RidgebackZulu/SubFloor && cd SubFloor
+scripts/linux/install.sh --with-sdrplay
+```
+
+The script installs what it needs with pacman: Swift (`swift-bin` from the AUR if pacman has no
+Swift), plus flac, ffmpeg and libpulse. `--with-sdrplay` runs SDRplay's own API installer, which asks
+you to accept its licence, and then enables the `sdrplay` service. The script builds a release binary
+and installs it into `~/.local`, with a launcher entry, so SubFloor shows up under Super + Space. Leave
+out `--with-sdrplay` to try it on the demo signal first. Run it again, with the flag, once you have a
+radio. `scripts/linux/uninstall.sh` removes it.
+
+- **The window.** `subfloor` opens it with `omarchy-launch-webapp`, or a Chromium-family browser in
+  app mode. Closing the window quits SubFloor. `subfloor --no-window` keeps it running in the
+  background, for example to auto-record overnight; open http://127.0.0.1:7355/ to see it. Running
+  `subfloor` again brings the window back.
+- **Keys.** Space starts and stops the radio. F types a frequency (`7.074`, `14074k` and `14074000`
+  all work). ←/→ tune and ↑/↓ tune ten times as far. M changes the mode and `[` `]` the bandwidth.
+  Q is squelch, N noise reduction, −/= volume, R/I record audio or IQ, A auto-record, B adds a
+  bookmark, D picks the digital mode and Z/X/0 zoom. Click the spectrum to tune; scroll to nudge, and
+  Ctrl+scroll or drag to zoom and pan.
+- **Files.** Settings are in `~/.config/subfloor/settings.json` and bookmarks in
+  `bookmarks.json` beside it. Recordings go to `~/Music/SubFloor`, or your XDG music folder. Audio is
+  saved as FLAC, WAV or Apple Lossless, and IQ as WAV or SigMF. `subfloor --iq FILE.wav` plays back an
+  IQ recording.
+- **The RSP.** If SubFloor shows "No SDRplay radio", start the service with
+  `sudo systemctl enable --now sdrplay` and choose SDRplay RSP → Use in Settings.
+- **Only on the Mac, for now.** Transcripts, the MCP server, the SubFloor Dial, the Recordings
+  window's lanes and Signal ID's hover cards.
+
+The UI is served on 127.0.0.1 only. It refuses requests that name any other host, and commands from
+other web pages.
+
 ## 🗣️ Transcripts in three steps
 
 Transcripts are optional. They need an [OpenRouter](https://openrouter.ai) key; Whisper costs about
@@ -151,6 +191,14 @@ python3 scripts/make_icon.py Sources/SubFloor/Resources/AppIcon.png   # redraw t
 swift test                           # unit tests
 SUBFLOOR_SIGNALID_MATRIX=1 swift test --filter SignalIDTests   # also Signal ID's full accuracy matrix, scenes and sweeps
 SUBFLOOR_HW=1 swift test             # also run the RSP1B hardware smoke test
+```
+
+On Linux the same package builds the `subfloor` product instead of the Mac app. Apple's Accelerate
+and simd are replaced by small C and Swift stand-ins in `Sources/LinuxShims`, which match vDSP's
+conventions. SDRplay support is built when `/usr/local/include/sdrplay_api.h` is present.
+```bash
+swift run subfloor --demo            # run from source on the demo signal
+swift test                           # unit tests, including SubFloorLinuxTests
 ```
 
 ### When the RSP won't connect

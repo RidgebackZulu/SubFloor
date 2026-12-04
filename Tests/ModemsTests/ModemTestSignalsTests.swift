@@ -44,8 +44,11 @@ import Foundation
 }
 
 @Test func catalogStartsEmptyAndLooksUpByID() {
-    #expect(ModemCatalog.streaming(.cw) == nil || ModemCatalog.streaming.contains { $0.id == .cw })
-    #expect(ModemCatalog.slot(.ft8) == nil || ModemCatalog.slot.contains { $0.id == .ft8 })
+    // Compared outside #expect: reflecting an optional metatype crashes swift-testing on Linux.
+    let cw = ModemCatalog.streaming(.cw) == nil || ModemCatalog.streaming.contains { $0.id == .cw }
+    let ft8 = ModemCatalog.slot(.ft8) == nil || ModemCatalog.slot.contains { $0.id == .ft8 }
+    #expect(cw)
+    #expect(ft8)
 }
 
 @Test func settingsDefaults() {

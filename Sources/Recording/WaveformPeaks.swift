@@ -1,5 +1,7 @@
 import Accelerate
+#if canImport(AVFoundation)
 import AVFoundation
+#endif
 import Foundation
 import Synchronization
 
@@ -75,6 +77,26 @@ public struct WaveformPeaks: Equatable, Sendable {
     /// Frames of audio read per pass, as seconds: also how often cancellation is noticed.
     private static let chunkSeconds = 1.0
 
+    #if !canImport(AVFoundation)
+    /// Linux: the whole file is decoded at once (`AudioFileReader`), then binned as below.
+    private static func compute(_ audioFile: URL, cancelled: CancelFlag) throws -> WaveformPeaks {
+        let file = try AudioFileReader(url: audioFile)
+        try cancelled.check()
+        let rate = file.sampleRate
+        let samples = file.mono()
+        var peaks = [UInt8](repeating: 0, count: binCount(frames: samples.count, rate: rate))
+        var done = 0
+        while done < samples.count {
+            let bin = Int(Double(done) * Double(binsPerSecond) / rate)
+            let end = min(samples.count, max(done + 1, binStart(bin + 1, rate: rate)))
+            var peak: Float = 0
+            samples.withUnsafeBufferPointer { vDSP_maxmgv($0.baseAddress! + done, 1, &peak, vDSP_Length(end - done)) }
+            if bin < peaks.count { peaks[bin] = max(peaks[bin], UInt8(min(255, (peak * 255).rounded()))) }
+            done = end
+        }
+        return WaveformPeaks(sampleRate: rate, frames: samples.count, peaks: peaks)
+    }
+    #else
     private static func compute(_ audioFile: URL, cancelled: CancelFlag) throws -> WaveformPeaks {
         let file = try AVAudioFile(forReading: audioFile)
         let format = file.processingFormat
@@ -105,6 +127,7 @@ public struct WaveformPeaks: Equatable, Sendable {
         peaks.removeLast(max(0, peaks.count - binCount(frames: frame, rate: rate)))                                 // a file shorter than it said
         return WaveformPeaks(sampleRate: rate, frames: frame, peaks: peaks)
     }
+    #endif
 
     private static func binCount(frames: Int, rate: Double) -> Int {
         Int((Double(frames) * Double(binsPerSecond) / rate).rounded(.up))

@@ -148,7 +148,9 @@ private func accuracy(_ received: String) -> Double {
 // MARK: - Decoding
 
 @Test func catalogHasPSK31() {
-    #expect(ModemCatalog.streaming(.psk31) != nil)
+    // Compared outside #expect: reflecting an optional metatype crashes swift-testing on Linux.
+    let found = ModemCatalog.streaming(.psk31) != nil
+    #expect(found)
     #expect(PSK31Modem.id == .psk31)
 }
 

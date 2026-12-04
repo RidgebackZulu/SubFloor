@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// How the timetable files are fetched (tests stub it; nothing else in this file touches the network).
 public struct TimetableFetch: Sendable {
