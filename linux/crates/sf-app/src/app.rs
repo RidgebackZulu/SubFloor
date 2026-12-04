@@ -52,6 +52,9 @@ pub struct App {
     /// Milliseconds spent waiting for the next frame from the compositor, and presenting it.
     pub acquire_ms: f32,
     pub present_ms: f32,
+    /// Milliseconds between frames that SubFloor does not spend itself (the event loop waiting for
+    /// the compositor to ask for the next frame).
+    pub between_ms: f32,
     render_ms: f32,
     pending_paint: Option<Paint>,
 }
@@ -106,6 +109,7 @@ impl App {
             hw: crate::hw::HwMonitor::new(),
             acquire_ms: 0.0,
             present_ms: 0.0,
+            between_ms: 0.0,
             render_ms: 0.0,
             pending_paint: None,
         };
@@ -331,6 +335,11 @@ impl App {
             format!(
                 "CPU ms   layout {:.2}   submit {:.2}   wait for frame {:.1}   present {:.1}",
                 self.cpu_ms, self.render_ms, self.acquire_ms, self.present_ms
+            ),
+            format!(
+                "BETWEEN  {:.1} ms waiting for the compositor to ask for a frame{}",
+                self.between_ms,
+                if self.between_ms > 40.0 { "  (the desktop is slow: check SENSORS)" } else { "" }
             ),
             match &self.timer {
                 Some(t) => format!("GPU ms   waterfall {:.2}   panel {:.2}   display {:.2}   ui {:.2}", t.ms[0], t.ms[1], t.ms[2], t.ms[3]),

@@ -16,6 +16,10 @@ pub struct Radio {
     demo: Arc<DemoControl>,
     iq_tx: SyncSender<IqBlock>,
     rsp: Option<Rsp>,
+    /// The last configuration sent to the RSP, and when.
+    rsp_sent: Option<(RspConfig, Instant)>,
+    /// A retune held back so the RSP is retuned at most every RSP_RETUNE_MS while dragging.
+    rsp_pending: Option<RspConfig>,
     /// The RSP's state as of the last poll (None while the demo band is chosen).
     pub rsp_status: Option<RspStatus>,
     analyzer: Arc<AnalyzerControl>,
@@ -63,6 +67,8 @@ impl Radio {
             demo,
             iq_tx,
             rsp: None,
+            rsp_sent: None,
+            rsp_pending: None,
             rsp_status: None,
             analyzer,
             frames: frame_rx,
@@ -96,18 +102,44 @@ impl Radio {
         match s.source {
             Source::Rsp => {
                 let config = rsp_config(s);
-                match &self.rsp {
-                    Some(r) => r.apply(config),
-                    None => self.rsp = Some(Rsp::spawn(config, self.iq_tx.clone())),
+                if self.rsp.is_none() {
+                    self.rsp = Some(Rsp::spawn(config.clone(), self.iq_tx.clone()));
+                    self.rsp_sent = Some((config, Instant::now()));
+                } else {
+                    self.send_to_rsp(config);
                 }
             }
             Source::Demo => {
                 // Dropping it closes the device (on its own thread).
                 self.rsp = None;
+                self.rsp_sent = None;
+                self.rsp_pending = None;
                 self.rsp_status = None;
             }
         }
         self.demo.running.store(s.running && !self.rsp_streaming(), Ordering::Relaxed);
+    }
+
+    /// Sends a configuration to the RSP. A retune alone (dragging the band, spinning the dial) is
+    /// sent at most every RSP_RETUNE_MS: each one goes through the SDRplay service, and a stream
+    /// of them only loads the machine. The newest is always sent.
+    fn send_to_rsp(&mut self, config: RspConfig) {
+        const RSP_RETUNE_MS: u128 = 60;
+        let Some(rsp) = &self.rsp else { return };
+        if let Some((sent, at)) = &self.rsp_sent {
+            if *sent == config {
+                self.rsp_pending = None;
+                return;
+            }
+            let only_tuning = RspConfig { center_hz: sent.center_hz, ..config.clone() } == *sent;
+            if only_tuning && at.elapsed().as_millis() < RSP_RETUNE_MS {
+                self.rsp_pending = Some(config);
+                return;
+            }
+        }
+        rsp.apply(config.clone());
+        self.rsp_sent = Some((config, Instant::now()));
+        self.rsp_pending = None;
     }
 
     /// The RSP is open and its IQ is what the display shows.
@@ -132,6 +164,9 @@ impl Radio {
 
     /// Takes everything the analyzer produced since the last frame.
     pub fn poll(&mut self, s: &Settings) {
+        if let Some(pending) = self.rsp_pending.clone() {
+            self.send_to_rsp(pending);
+        }
         // The RSP's state decides whether the demo band stands in for it.
         let was_streaming = self.rsp_streaming();
         self.rsp_status = self.rsp.as_ref().map(|r| r.status());

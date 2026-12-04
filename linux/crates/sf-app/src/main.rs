@@ -200,6 +200,7 @@ struct Handler {
 
 struct Running {
     window: Arc<Window>,
+    last_draw_end: Option<std::time::Instant>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     gfx: Gfx,
@@ -293,10 +294,14 @@ fn start(el: &ActiveEventLoop, settings: Settings) -> Result<Running, String> {
         Some(gfx.device.limits().max_texture_dimension_2d as usize),
     );
     window.request_redraw();
-    Ok(Running { window, surface, config, gfx, app, egui })
+    Ok(Running { window, last_draw_end: None, surface, config, gfx, app, egui })
 }
 
 fn draw(r: &mut Running) {
+    if let Some(end) = r.last_draw_end {
+        let between = end.elapsed().as_secs_f32() * 1000.0;
+        r.app.between_ms += (between - r.app.between_ms) * 0.1;
+    }
     let t_acquire = std::time::Instant::now();
     let acquired = r.surface.get_current_texture();
     let acquire_ms = t_acquire.elapsed().as_secs_f32() * 1000.0;
@@ -321,6 +326,7 @@ fn draw(r: &mut Running) {
     r.gfx.queue.present(frame);
     r.app.present_ms += (t_present.elapsed().as_secs_f32() * 1000.0 - r.app.present_ms) * 0.1;
     r.egui.handle_platform_output(&r.window, platform);
+    r.last_draw_end = Some(std::time::Instant::now());
 }
 
 // MARK: Headless

@@ -83,10 +83,28 @@ impl HwMonitor {
                 .unwrap_or_default();
             parts.push(format!("GPU {temp} {clock} {busy} {power}").split_whitespace().collect::<Vec<_>>().join(" "));
         }
+        let mut cpu = Vec::new();
         if let Some(c) = &self.cpu_hwmon
             && let Some(t) = read(&c.join("temp1_input")).and_then(|t| t.parse::<f32>().ok())
         {
-            parts.push(format!("CPU {:.0}°C", t / 1000.0));
+            cpu.push(format!("{:.0}°C", t / 1000.0));
+        }
+        // The cores' clock, averaged: far below its usual value means the CPU is throttling.
+        let mut mhz = Vec::new();
+        for i in 0..64 {
+            match read(Path::new(&format!("/sys/devices/system/cpu/cpu{i}/cpufreq/scaling_cur_freq"))) {
+                Some(k) => mhz.extend(k.parse::<f64>().ok()),
+                None => break,
+            }
+        }
+        if !mhz.is_empty() {
+            cpu.push(format!("{:.0} MHz", mhz.iter().sum::<f64>() / mhz.len() as f64 / 1000.0));
+        }
+        if let Some(n) = read(Path::new("/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_count")) {
+            cpu.push(format!("throttled {n}×"));
+        }
+        if !cpu.is_empty() {
+            parts.push(format!("CPU {}", cpu.join(" ")));
         }
         let rpm: Vec<String> = self.fans.iter().filter_map(|f| read(f)).map(|r| format!("{r} rpm")).collect();
         if !rpm.is_empty() {
