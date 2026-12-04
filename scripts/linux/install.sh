@@ -130,11 +130,20 @@ fi
 # Package.swift changes, so it would not notice the API being installed later.
 
 say "Building SubFloor $sdrplay (a few minutes the first time)"
-(cd "$repo" && swift build -c release --product subfloor --static-swift-stdlib \
-    --manifest-cache none --scratch-path "$scratch")
-bin="$(cd "$repo" && swift build -c release --product subfloor --static-swift-stdlib \
-    --manifest-cache none --scratch-path "$scratch" --show-bin-path)"
-[[ -x "$bin/subfloor" && -d "$bin/SubFloor_SubFloorLinux.resources/Web" ]] || die "The build did not produce $bin/subfloor."
+build=(swift build -c release --product subfloor --static-swift-stdlib --manifest-cache none --scratch-path "$scratch")
+# Newer Swift releases build with swift-build by default, which lays out its products differently;
+# ask for SwiftPM's own build system where it can be chosen.
+if (cd "$repo" && swift build --help 2>&1) | grep -q -- '--build-system'; then
+    build+=(--build-system native)
+fi
+(cd "$repo" && "${build[@]}")
+bin="$(cd "$repo" && "${build[@]}" --show-bin-path 2>/dev/null || true)"
+exe="$bin/subfloor"
+if [[ ! -x "$exe" ]]; then
+    # Wherever this Swift put it: the newest executable named subfloor in the build folder.
+    exe="$(find "$scratch" -type f -name subfloor -perm -u+x -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n1 | cut -d' ' -f2-)"
+fi
+[[ -n "$exe" && -x "$exe" ]] || die "The build finished but no subfloor executable was found under $scratch."
 
 # MARK: Install
 
@@ -142,9 +151,11 @@ lib="$prefix/lib/subfloor"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 say "Installing into $lib"
 mkdir -p "$lib" "$prefix/bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
-install -m 755 "$bin/subfloor" "$lib/subfloor.new" && mv -f "$lib/subfloor.new" "$lib/subfloor"
+install -m 755 "$exe" "$lib/subfloor.new" && mv -f "$lib/subfloor.new" "$lib/subfloor"
 rm -rf "$lib/SubFloor_SubFloorLinux.resources"
-cp -R "$bin/SubFloor_SubFloorLinux.resources" "$lib/"
+# The UI's files, straight from the source tree (the build only copies them).
+mkdir -p "$lib/SubFloor_SubFloorLinux.resources"
+cp -R "$repo/Sources/SubFloorLinux/Web" "$lib/SubFloor_SubFloorLinux.resources/Web"
 ln -sfn "$lib/subfloor" "$prefix/bin/subfloor"
 install -m 644 "$repo/Sources/SubFloorLinux/Web/icon.svg" "$data/icons/hicolor/scalable/apps/subfloor.svg"
 
