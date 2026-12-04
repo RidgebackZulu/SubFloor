@@ -361,7 +361,7 @@ fn run(s: Arc<Shared>) {
                 if us != u64::MAX {
                     let ms = us as f32 / 1000.0;
                     s.server_ms.store(ms.to_bits(), Ordering::Relaxed);
-                    if !((ms - logged_ms).abs() < 150.0) {
+                    if logged_ms.is_nan() || (ms - logged_ms).abs() >= 150.0 {
                         log(start, &format!("the server's latency is {ms:.0} ms"));
                         logged_ms = ms;
                     }
