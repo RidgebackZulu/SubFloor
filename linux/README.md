@@ -4,7 +4,8 @@ The ground-up Linux version of SubFloor: Rust, drawn entirely on the GPU (Vulkan
 native Wayland window made for Omarchy. The plan and its milestones are in
 [docs/linux-native-plan.md](../docs/linux-native-plan.md).
 
-**Milestones M0–M2 are done: the display, the front panel, the RSP, and listening.** Without an RSP, a built-in demo band stands in: a realistic slice of
+**Milestones M0–M3 are done: the display, the front panel, the RSP, listening, and the display's
+overlays (band plan, bookmarks, time marks).** Without an RSP, a built-in demo band stands in: a realistic slice of
 9–19 MHz HF, generated as IQ.
 
 ## Install on Omarchy
@@ -116,6 +117,36 @@ Audio plays through PipeWire (its PulseAudio interface, loaded when SubFloor sta
 named **SubFloor**. Find it in the mixer to route it, for example into WSJT-X. The OUT lamp and the
 status strip show whether audio is playing and how much is buffered.
 
+## The display's overlays
+
+Four switches at the top right of the spectrum turn them on and off: **BANDS**, **FLAGS**, **UTC** and
+**LIST**.
+
+- **The band plan** runs along the bottom of the spectrum:
+  - It covers amateur bands, shortwave and FM broadcast, aviation, marine, CB and more.
+  - Zoom in on an amateur band to see its CW · DATA and PHONE parts.
+  - Click a band to go there. SubFloor zooms to it and, if you were elsewhere, tunes its middle in
+    its usual mode.
+  - The ITU region comes from your time zone. Set `band_region = 1`, `2` or `3` in native.toml to
+    choose it yourself.
+  - To edit the plan, copy it out and change it there; your copy then replaces the built-in plan:
+
+    ```bash
+    subfloor-native --print-bandplan > ~/.config/subfloor/bandplan.toml
+    ```
+
+- **Bookmarks** are flags on the spectrum. Click a flag to tune it; hover over it to see its notes.
+  - **B** bookmarks the frequency you're tuned to and opens it, so you can rename it.
+  - **K** opens the list, where you can search, tune, edit the name, group and notes, or delete.
+  - They're kept in `~/.config/subfloor/bookmarks.json`, the same file and format the earlier Linux
+    port and the Mac app use, so existing bookmarks appear as they are.
+- **UTC time marks** run down the left of the waterfall. Hovering over the waterfall shows when that
+  line arrived.
+- **Zooming** eases into place. Panning stays instant.
+- **10-bit colour.** If Hyprland shows your monitor in 10 bits (`bitdepth, 10` on its `monitor =`
+  line), SubFloor draws in 10 bits too, and STATS says so. Gradients are dithered at whichever depth
+  is in use. Set `color_depth = "8"` or `"10"` in native.toml to choose it yourself.
+
 ## Using it
 
 | | |
@@ -126,9 +157,11 @@ status strip show whether audio is playing and how much is buffered.
 | Drag a passband edge | set the bandwidth |
 | Drag the scale strip | resize spectrum and waterfall |
 | Double-click | whole span |
+| Click the band plan strip | go to that band |
+| Click a bookmark flag | tune it |
 | Knobs | drag up/down (Shift: fine), wheel, double-click to reset |
 | Frequency digits | wheel or drag a digit; click to type (`14.074`, `7074k`, `+5k`) |
-| Keys | Space run/stop · ←/→ step · ↑/↓ ten steps · , and . half a span · F frequency · M mode · [ ] bandwidth · −/= volume · U mute · Q squelch · N noise reduction · Z/X/0 zoom · P peak · V persistence · A auto levels · I stats · ? keys |
+| Keys | Space run/stop · ←/→ step · ↑/↓ ten steps · , and . half a span · F frequency · M mode · [ ] bandwidth · −/= volume · U mute · Q squelch · N noise reduction · Z/X/0 zoom · P peak · V persistence · A auto levels · B bookmark · K bookmarks · L band plan · T time marks · I stats · ? keys |
 | Status strip | click **STATS** or **KEYS** (no function keys needed on a MacBook) |
 
 Settings are saved in `~/.config/subfloor/native.toml`.

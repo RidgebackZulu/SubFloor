@@ -17,7 +17,15 @@ practice. The Mac app is not affected.
 - **M2 is built:** the receiver chain is ported from the Mac app, with SAM, a noise blanker, an
   auto-notch and FM de-emphasis added. Audio goes out through PipeWire's PulseAudio interface,
   loaded at run time. The receiver section sits under the display.
-- **Next is M3:** display polish (band plan and bookmark overlays, time marks, widget refinement).
+- **M3 is built:**
+  - A band plan strip: ITU region from the time zone, sub-bands when zoomed in, click to go there,
+    editable in TOML.
+  - Bookmark flags and a bookmarks list, reading and writing the Mac's bookmarks.json format.
+  - UTC time marks on the waterfall.
+  - An eased zoom.
+  - A 10-bit swapchain when Hyprland shows 10 bits, with dithering at the depth in use.
+  - Waterfall history was already stored at full FFT resolution, so zooming into it is lossless.
+- **Next is M4:** recording (audio and IQ, pre-roll, SigMF, playback).
 
 ## 1. Why rewrite, and what "done" looks like
 

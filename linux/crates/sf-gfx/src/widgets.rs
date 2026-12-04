@@ -96,6 +96,7 @@ pub struct WidgetRenderer {
 
 impl WidgetRenderer {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let levels = crate::levels(format);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("widgets"),
             source: wgpu::ShaderSource::Wgsl(include_str!("widgets.wgsl").into()),
@@ -150,7 +151,7 @@ impl WidgetRenderer {
                     blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions { constants: &[("LEVELS", levels)], ..Default::default() },
             }),
             multiview_mask: None,
             cache: None,
@@ -189,7 +190,7 @@ impl WidgetRenderer {
                 module: &module,
                 entry_point: Some("fs_blit"),
                 targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions { constants: &[("LEVELS", levels)], ..Default::default() },
             }),
             multiview_mask: None,
             cache: None,

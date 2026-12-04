@@ -21,3 +21,4 @@ pollster.workspace = true
 png.workspace = true
 serde.workspace = true
 toml.workspace = true
+serde_json.workspace = true

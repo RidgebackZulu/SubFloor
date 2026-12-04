@@ -63,9 +63,12 @@ fn cmap(x: f32) -> vec3<f32> {
     return mix(colormap[i].rgb, colormap[j].rgb, fract(t));
 }
 
+// Output levels per channel: 255, or 1023 on a 10-bit display (set when the pipeline is made).
+override LEVELS: f32 = 255.0;
+
 fn dither(pos: vec2<f32>) -> f32 {
     // Triangular noise of ±1 LSB: no banding in the long gradients.
-    return (hash12(pos) + hash12(pos + vec2<f32>(17.3, 41.1)) - 1.0) / 255.0 * u.misc.z;
+    return (hash12(pos) + hash12(pos + vec2<f32>(17.3, 41.1)) - 1.0) / LEVELS * u.misc.z;
 }
 
 fn bin(row: u32, i: u32) -> f32 {

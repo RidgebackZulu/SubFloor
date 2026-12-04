@@ -1,6 +1,8 @@
 //! SubFloor for Linux: a native, GPU-drawn receiver for the SDRplay RSP.
 
 mod app;
+mod bandplan;
+mod bookmarks;
 mod gpu;
 mod hw;
 mod listen;
@@ -32,6 +34,7 @@ const USAGE: &str = "Usage: subfloor-native [options]
   --event T:KIND:ARGS    Scripted input for screenshots, T seconds in: click:X,Y  drag:X1,Y1,X2,Y2
                          wheel:X,Y,N  zoom:X,Y,N (Ctrl+wheel)  key:NAME (repeatable)
   --probe-rsp            Report what the SDRplay API sees (service, version, devices), then exit
+  --print-bandplan       Print the built-in band plan (to copy to ~/.config/subfloor/bandplan.toml)
   --version              Print the version
   -h, --help             This help
 
@@ -163,8 +166,12 @@ fn main() {
                 print!("{}", sf_sdrplay::probe());
                 return;
             }
+            "--print-bandplan" => {
+                print!("{}", bandplan::BUILT_IN);
+                return;
+            }
             "--version" => {
-                println!("SubFloor {} (native, M0)", env!("CARGO_PKG_VERSION"));
+                println!("SubFloor {} (native)", env!("CARGO_PKG_VERSION"));
                 return;
             }
             "-h" | "--help" => {
@@ -271,19 +278,24 @@ fn start(el: &ActiveEventLoop, settings: Settings) -> Result<Running, String> {
     let size = window.inner_size();
     let mut config =
         surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).ok_or("the GPU cannot draw in this window")?;
-    // egui and SubFloor's shaders write sRGB values directly: a non-sRGB framebuffer.
+    // egui and SubFloor's shaders write sRGB values directly: a non-sRGB framebuffer. 10 bits per
+    // channel when the desktop shows 10 (else the compositor would cut it to 8 without dithering).
     let caps = surface.get_capabilities(&adapter);
-    config.format = caps
-        .formats
-        .iter()
-        .copied()
-        .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
-        .unwrap_or(caps.formats[0]);
+    let ten = gpu::wants_10bit(&settings.color_depth) && caps.formats.contains(&wgpu::TextureFormat::Rgb10a2Unorm);
+    config.format = if ten {
+        wgpu::TextureFormat::Rgb10a2Unorm
+    } else {
+        caps.formats
+            .iter()
+            .copied()
+            .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
+            .unwrap_or(caps.formats[0])
+    };
     config.present_mode = wgpu::PresentMode::AutoVsync;
     config.desired_maximum_frame_latency = 1;
     surface.configure(&device, &config);
-    let gfx =
-        Gfx { device, queue, format: config.format, adapter: gpu::describe(&adapter), discrete: gpu::discrete(&adapter), headless: false };
+    let adapter_text = format!("{}{}", gpu::describe(&adapter), if ten { "   10-bit" } else { "" });
+    let gfx = Gfx { device, queue, format: config.format, adapter: adapter_text, discrete: gpu::discrete(&adapter), headless: false };
     let app = App::new(&gfx, settings);
     let egui = egui_winit::State::new(
         app.ctx.clone(),

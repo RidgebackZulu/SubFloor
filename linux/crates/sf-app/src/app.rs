@@ -59,6 +59,11 @@ pub struct App {
     pub between_ms: f32,
     render_ms: f32,
     pending_paint: Option<Paint>,
+    plan: crate::bandplan::BandPlan,
+    bookmarks: crate::bookmarks::Bookmarks,
+    /// When each waterfall row arrived (Unix seconds), the newest last.
+    row_times: std::collections::VecDeque<f64>,
+    show_list: bool,
 }
 
 /// One frame laid out and ready to draw.
@@ -114,7 +119,14 @@ impl App {
             between_ms: 0.0,
             render_ms: 0.0,
             pending_paint: None,
+            plan: crate::bandplan::BandPlan::load(),
+            bookmarks: crate::bookmarks::Bookmarks::load(),
+            row_times: std::collections::VecDeque::new(),
+            show_list: false,
         };
+        if let Some(e) = &app.plan.error {
+            eprintln!("subfloor: the band plan was not read, so the built-in one is used: {e}");
+        }
         app.update_colormap(&gfx.queue);
         app
     }
@@ -187,9 +199,18 @@ impl App {
         let theme_name = self.theme.name.clone();
         let fps = self.fps;
         let mut show_help = self.show_help;
+        let mut show_list = self.show_list;
+        let plan = &self.plan;
+        let bookmarks = &mut self.bookmarks;
+        let row_times = &self.row_times;
         let full = self.ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
-            keyboard(&ctx, settings, &mut changed, &mut show_help);
+            let mut add_bookmark = false;
+            keyboard(&ctx, settings, &mut changed, &mut show_help, &mut show_list, &mut add_bookmark);
+            if add_bookmark {
+                ui::bookmarks::add_here(&ctx, settings, bookmarks, plan);
+                show_list = true;
+            }
             let screen = ui.max_rect();
             let top = Rect::from_min_size(screen.min, vec2(screen.width(), panel::TOP_H));
             let status = Rect::from_min_max(pos2(screen.left(), screen.bottom() - panel::STATUS_H), screen.max);
@@ -200,7 +221,13 @@ impl App {
             panel::top(ui, &mut skin, top, settings, radio, &mut changed);
             panel::side(ui, &mut skin, side, settings, radio, &mut changed, &mut colormap_changed);
             panel::status(ui, &mut skin, status, settings, radio, &theme_name, fps, &mut show_help);
-            out = Some(display::show(ui, &mut skin, disp, settings, radio, &mut changed));
+            let list_rect = ui::bookmarks::rect(disp);
+            let mut ov =
+                display::Overlays { plan, bookmarks, row_times, covered: show_list.then_some(list_rect), list_open: &mut show_list };
+            out = Some(display::show(ui, &mut skin, disp, settings, radio, &mut ov, &mut changed));
+            if show_list {
+                ui::bookmarks::panel(ui, &skin, list_rect, settings, bookmarks, plan, &mut show_list, &mut changed);
+            }
             if settings.show_perf {
                 perf_overlay(ui, &skin, disp, &perf_lines);
             }
@@ -209,6 +236,7 @@ impl App {
             }
         });
         self.show_help = show_help;
+        self.show_list = show_list;
         let out = out.expect("display laid out");
 
         // Push changes to the radio and the analyzer.
@@ -222,6 +250,7 @@ impl App {
         if self.settings.fft_size != self.fft_size {
             self.fft_size = self.settings.fft_size;
             self.display.set_row_bins(&gfx.device, self.fft_size);
+            self.row_times.clear();
         }
         let tuning = (self.settings.center_hz, self.settings.sample_rate / self.settings.decimation as f64);
         if tuning != self.last_tuning || out.moved {
@@ -237,8 +266,13 @@ impl App {
         }
 
         // The GPU side: new waterfall rows, the trace, the uniforms.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
         for row in std::mem::take(&mut self.radio.new_rows) {
             self.display.push_row(&gfx.queue, row.start_hz(), row.bin_hz(), &row.bins);
+            self.row_times.push_back(now);
+        }
+        while self.row_times.len() > self.display.depth() as usize {
+            self.row_times.pop_front();
         }
         self.display.set_trace(&gfx.device, &gfx.queue, &out.columns);
         let p = &self.pal;
@@ -373,7 +407,7 @@ impl App {
 }
 
 /// Keys that work anywhere except while typing.
-fn keyboard(ctx: &egui::Context, s: &mut Settings, changed: &mut bool, help: &mut bool) {
+fn keyboard(ctx: &egui::Context, s: &mut Settings, changed: &mut bool, help: &mut bool, list: &mut bool, add_bookmark: &mut bool) {
     if ctx.egui_wants_keyboard_input() {
         return;
     }
@@ -434,7 +468,14 @@ fn keyboard(ctx: &egui::Context, s: &mut Settings, changed: &mut bool, help: &mu
             }
             Key::F12 | Key::I => s.show_perf = !s.show_perf,
             Key::F1 | Key::Questionmark | Key::Slash => *help = !*help,
-            Key::Escape => *help = false,
+            Key::B => *add_bookmark = true,
+            Key::K => *list = !*list,
+            Key::L => s.show_bands = !s.show_bands,
+            Key::T => s.show_times = !s.show_times,
+            Key::Escape => {
+                *help = false;
+                *list = false;
+            }
             _ => c = false,
         }
         *changed |= c;
@@ -466,6 +507,8 @@ fn help_overlay(ui: &egui::Ui, skin: &Skin, disp: Rect) {
         ("[ ]", "narrower / wider bandwidth"),
         ("Z X 0", "zoom in / out / whole span"),
         ("P V A", "peak hold / persistence / auto levels"),
+        ("B K", "bookmark the VFO / the bookmarks list"),
+        ("L T", "band plan / UTC time marks"),
         ("I", "performance figures (or click STATS below)"),
         ("Click", "tune;  wheel tunes, Ctrl+wheel zooms"),
         ("Drag", "pan;  passband edges set the bandwidth"),

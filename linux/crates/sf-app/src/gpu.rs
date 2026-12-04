@@ -57,3 +57,19 @@ pub fn describe(adapter: &wgpu::Adapter) -> String {
 pub fn discrete(adapter: &wgpu::Adapter) -> bool {
     adapter.get_info().device_type == wgpu::DeviceType::DiscreteGpu
 }
+
+/// Whether to draw in 10 bits per channel: `color_depth` "10" or "8", or "auto": when Hyprland
+/// shows a monitor in a 10-bit format (`bitdepth, 10` in its monitor line).
+pub fn wants_10bit(color_depth: &str) -> bool {
+    match color_depth {
+        "10" => true,
+        "8" => false,
+        _ => std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() && hyprland_10bit(),
+    }
+}
+
+fn hyprland_10bit() -> bool {
+    let Ok(out) = std::process::Command::new("hyprctl").args(["monitors", "-j"]).output() else { return false };
+    let Ok(monitors) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else { return false };
+    monitors.as_array().is_some_and(|ms| ms.iter().any(|m| m["currentFormat"].as_str().is_some_and(|f| f.contains("2101010"))))
+}

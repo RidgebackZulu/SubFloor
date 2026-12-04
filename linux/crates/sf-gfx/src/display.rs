@@ -215,6 +215,7 @@ impl DisplayRenderer {
             immediate_size: 0,
         });
         let pipeline = |entry: &str, layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat| {
+            let levels = crate::levels(format);
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(layout),
@@ -231,7 +232,7 @@ impl DisplayRenderer {
                     module: &module,
                     entry_point: Some(entry),
                     targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions { constants: &[("LEVELS", levels)], ..Default::default() },
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -748,6 +749,51 @@ mod tests {
             out.extend_from_slice(&data[s..s + W as usize * 4]);
         }
         out
+    }
+
+    /// The pipelines build for a 10-bit target too, and the dither override takes its levels.
+    #[test]
+    fn ten_bit_targets_work() {
+        let Some((device, queue)) = device() else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        assert_eq!(crate::levels(wgpu::TextureFormat::Rgb10a2Unorm), 1023.0);
+        let format = wgpu::TextureFormat::Rgb10a2Unorm;
+        let mut r = DisplayRenderer::new(&device, format, 16 << 20);
+        let _w = crate::widgets::WidgetRenderer::new(&device, format);
+        push_rows(&mut r, &queue, 0, 5);
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: W, height: SPEC_H + WF_H, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        r.prepare(&device, &queue, &mut encoder, &params(13_800_000.0), None);
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            r.draw(&mut pass, [W, SPEC_H + WF_H]);
+        }
+        queue.submit([encoder.finish()]);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
 
     /// Panning draws only the uncovered columns, and the picture matches one drawn from scratch.

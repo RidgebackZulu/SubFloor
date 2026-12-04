@@ -1,6 +1,7 @@
 //! The front panel: SubFloor's own controls (drawn by sf-gfx's widget shader), laid out like a
 //! radio's faceplate, and the spectrum display.
 
+pub mod bookmarks;
 pub mod controls;
 pub mod display;
 pub mod freq;

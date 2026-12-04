@@ -1,0 +1,769 @@
+# SubFloor's band plan, drawn as a strip along the bottom of the spectrum.
+#
+# To change it, copy this file to ~/.config/subfloor/bandplan.toml and edit it there: that file then
+# replaces this one. SubFloor reads it when it starts. Get this copy with:
+#   subfloor-native --print-bandplan > ~/.config/subfloor/bandplan.toml
+#
+# Each [[band]]:
+#   name     the label
+#   start    lowest frequency, Hz
+#   end      highest frequency, Hz
+#   kind     ham, broadcast, air, marine, cb, ism, satellite or utility (sets the colour)
+#   regions  ITU regions it applies to (1 Europe, Africa, the Middle East; 2 the Americas;
+#            3 Asia and the Pacific). Leave it out for all three.
+#   mode     optional: am, sam, nfm, wfm, usb, lsb or cw. Going to the band from elsewhere
+#            switches to it.
+#   sub      true for part of a band (CW and data, phone), shown once zoomed in far enough
+#   color    optional "#rrggbb" in place of the kind's colour
+
+# MARK: Broadcast
+
+[[band]]
+name = "LW"
+start = 148_500
+end = 283_500
+kind = "broadcast"
+regions = [1]
+mode = "am"
+
+[[band]]
+name = "MW"
+start = 531_000
+end = 1_602_000
+kind = "broadcast"
+regions = [1, 3]
+mode = "am"
+
+[[band]]
+name = "MW"
+start = 530_000
+end = 1_700_000
+kind = "broadcast"
+regions = [2]
+mode = "am"
+
+[[band]]
+name = "120m BC"
+start = 2_300_000
+end = 2_495_000
+kind = "broadcast"
+mode = "am"
+
+[[band]]
+name = "90m BC"
+start = 3_200_000
+end = 3_400_000
+kind = "broadcast"
+mode = "am"
+
+[[band]]
+name = "75m BC"
+start = 3_900_000
+end = 4_000_000
+kind = "broadcast"
+regions = [1, 3]
+mode = "am"
+
+[[band]]
+name = "60m BC"
+start = 4_750_000
+end = 5_060_000
+kind = "broadcast"
+mode = "am"
+
+[[band]]
+name = "49m BC"
+start = 5_900_000
+end = 6_200_000
+kind = "broadcast"
+mode = "am"
+
+[[band]]
+name = "41m BC"
+start = 7_200_000
+end = 7_450_000
+kind = "broadcast"
+regions = [1, 3]
+mode = "am"
+
+[[band]]
+name = "41m BC"
+start = 7_300_000
+end = 7_450_000
+kind = "broadcast"
+regions = [2]
+mode = "am"
+
+[[band]]
+name = "31m BC"
+start = 9_400_000
+end = 9_900_000
+kind = "broadcast"
+mode = "am"
+
+[[band]]
+name = "25m BC"
+start = 11_600_000
+end = 12_100_000
+kind = "broadcast"
+mode = "am"
+
+[[band]]
+name = "22m BC"
+start = 13_570_000
+end = 13_870_000
+kind = "broadcast"
+mode = "am"
+
+[[band]]
+name = "19m BC"
+start = 15_100_000
+end = 15_800_000
+kind = "broadcast"
+mode = "am"
+
+[[band]]
+name = "16m BC"
+start = 17_480_000
+end = 17_900_000
+kind = "broadcast"
+mode = "am"
+
+[[band]]
+name = "15m BC"
+start = 18_900_000
+end = 19_020_000
+kind = "broadcast"
+mode = "am"
+
+[[band]]
+name = "13m BC"
+start = 21_450_000
+end = 21_850_000
+kind = "broadcast"
+mode = "am"
+
+[[band]]
+name = "11m BC"
+start = 25_670_000
+end = 26_100_000
+kind = "broadcast"
+mode = "am"
+
+[[band]]
+name = "FM broadcast"
+start = 87_500_000
+end = 108_000_000
+kind = "broadcast"
+regions = [1, 3]
+mode = "wfm"
+
+[[band]]
+name = "FM broadcast"
+start = 88_000_000
+end = 108_000_000
+kind = "broadcast"
+regions = [2]
+mode = "wfm"
+
+[[band]]
+name = "DAB (band III)"
+start = 174_000_000
+end = 240_000_000
+kind = "broadcast"
+regions = [1]
+
+# MARK: Amateur
+
+[[band]]
+name = "2200m"
+start = 135_700
+end = 137_800
+kind = "ham"
+mode = "cw"
+
+[[band]]
+name = "630m"
+start = 472_000
+end = 479_000
+kind = "ham"
+mode = "cw"
+
+[[band]]
+name = "160m"
+start = 1_810_000
+end = 2_000_000
+kind = "ham"
+regions = [1]
+mode = "lsb"
+
+[[band]]
+name = "160m"
+start = 1_800_000
+end = 2_000_000
+kind = "ham"
+regions = [2, 3]
+mode = "lsb"
+
+[[band]]
+name = "80m"
+start = 3_500_000
+end = 3_800_000
+kind = "ham"
+regions = [1]
+mode = "lsb"
+
+[[band]]
+name = "80m"
+start = 3_500_000
+end = 4_000_000
+kind = "ham"
+regions = [2]
+mode = "lsb"
+
+[[band]]
+name = "80m"
+start = 3_500_000
+end = 3_900_000
+kind = "ham"
+regions = [3]
+mode = "lsb"
+
+[[band]]
+name = "60m"
+start = 5_351_500
+end = 5_366_500
+kind = "ham"
+mode = "usb"
+
+[[band]]
+name = "40m"
+start = 7_000_000
+end = 7_200_000
+kind = "ham"
+regions = [1, 3]
+mode = "lsb"
+
+[[band]]
+name = "40m"
+start = 7_000_000
+end = 7_300_000
+kind = "ham"
+regions = [2]
+mode = "lsb"
+
+[[band]]
+name = "30m"
+start = 10_100_000
+end = 10_150_000
+kind = "ham"
+mode = "cw"
+
+[[band]]
+name = "20m"
+start = 14_000_000
+end = 14_350_000
+kind = "ham"
+mode = "usb"
+
+[[band]]
+name = "17m"
+start = 18_068_000
+end = 18_168_000
+kind = "ham"
+mode = "usb"
+
+[[band]]
+name = "15m"
+start = 21_000_000
+end = 21_450_000
+kind = "ham"
+mode = "usb"
+
+[[band]]
+name = "12m"
+start = 24_890_000
+end = 24_990_000
+kind = "ham"
+mode = "usb"
+
+[[band]]
+name = "10m"
+start = 28_000_000
+end = 29_700_000
+kind = "ham"
+mode = "usb"
+
+[[band]]
+name = "6m"
+start = 50_000_000
+end = 52_000_000
+kind = "ham"
+regions = [1]
+mode = "usb"
+
+[[band]]
+name = "6m"
+start = 50_000_000
+end = 54_000_000
+kind = "ham"
+regions = [2, 3]
+mode = "usb"
+
+[[band]]
+name = "4m"
+start = 70_000_000
+end = 70_500_000
+kind = "ham"
+regions = [1]
+mode = "nfm"
+
+[[band]]
+name = "2m"
+start = 144_000_000
+end = 146_000_000
+kind = "ham"
+regions = [1]
+mode = "nfm"
+
+[[band]]
+name = "2m"
+start = 144_000_000
+end = 148_000_000
+kind = "ham"
+regions = [2, 3]
+mode = "nfm"
+
+[[band]]
+name = "1.25m"
+start = 222_000_000
+end = 225_000_000
+kind = "ham"
+regions = [2]
+mode = "nfm"
+
+[[band]]
+name = "70cm"
+start = 430_000_000
+end = 440_000_000
+kind = "ham"
+regions = [1, 3]
+mode = "nfm"
+
+[[band]]
+name = "70cm"
+start = 420_000_000
+end = 450_000_000
+kind = "ham"
+regions = [2]
+mode = "nfm"
+
+[[band]]
+name = "33cm"
+start = 902_000_000
+end = 928_000_000
+kind = "ham"
+regions = [2]
+mode = "nfm"
+
+[[band]]
+name = "23cm"
+start = 1_240_000_000
+end = 1_300_000_000
+kind = "ham"
+mode = "nfm"
+
+# MARK: Amateur sub-bands, Region 2 (the US band plan, simplified)
+
+[[band]]
+name = "CW · DATA"
+start = 1_800_000
+end = 1_843_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "cw"
+
+[[band]]
+name = "PHONE"
+start = 1_843_000
+end = 2_000_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "lsb"
+
+[[band]]
+name = "CW · DATA"
+start = 3_500_000
+end = 3_600_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "cw"
+
+[[band]]
+name = "PHONE"
+start = 3_600_000
+end = 4_000_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "lsb"
+
+[[band]]
+name = "CW · DATA"
+start = 7_000_000
+end = 7_125_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "cw"
+
+[[band]]
+name = "PHONE"
+start = 7_125_000
+end = 7_300_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "lsb"
+
+[[band]]
+name = "CW · DATA"
+start = 14_000_000
+end = 14_150_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "cw"
+
+[[band]]
+name = "PHONE"
+start = 14_150_000
+end = 14_350_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "usb"
+
+[[band]]
+name = "CW · DATA"
+start = 18_068_000
+end = 18_110_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "cw"
+
+[[band]]
+name = "PHONE"
+start = 18_110_000
+end = 18_168_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "usb"
+
+[[band]]
+name = "CW · DATA"
+start = 21_000_000
+end = 21_200_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "cw"
+
+[[band]]
+name = "PHONE"
+start = 21_200_000
+end = 21_450_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "usb"
+
+[[band]]
+name = "CW · DATA"
+start = 24_890_000
+end = 24_930_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "cw"
+
+[[band]]
+name = "PHONE"
+start = 24_930_000
+end = 24_990_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "usb"
+
+[[band]]
+name = "CW · DATA"
+start = 28_000_000
+end = 28_300_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "cw"
+
+[[band]]
+name = "PHONE"
+start = 28_300_000
+end = 29_700_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "usb"
+
+[[band]]
+name = "CW"
+start = 50_000_000
+end = 50_100_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "cw"
+
+[[band]]
+name = "ALL MODES"
+start = 50_100_000
+end = 54_000_000
+kind = "ham"
+regions = [2]
+sub = true
+mode = "usb"
+
+# MARK: Amateur sub-bands, Region 1 (the IARU plan, simplified)
+
+[[band]]
+name = "CW · DATA"
+start = 3_500_000
+end = 3_600_000
+kind = "ham"
+regions = [1]
+sub = true
+mode = "cw"
+
+[[band]]
+name = "PHONE"
+start = 3_600_000
+end = 3_800_000
+kind = "ham"
+regions = [1]
+sub = true
+mode = "lsb"
+
+[[band]]
+name = "CW · DATA"
+start = 7_000_000
+end = 7_050_000
+kind = "ham"
+regions = [1]
+sub = true
+mode = "cw"
+
+[[band]]
+name = "PHONE"
+start = 7_050_000
+end = 7_200_000
+kind = "ham"
+regions = [1]
+sub = true
+mode = "lsb"
+
+[[band]]
+name = "CW · DATA"
+start = 14_000_000
+end = 14_101_000
+kind = "ham"
+regions = [1]
+sub = true
+mode = "cw"
+
+[[band]]
+name = "PHONE"
+start = 14_101_000
+end = 14_350_000
+kind = "ham"
+regions = [1]
+sub = true
+mode = "usb"
+
+[[band]]
+name = "CW · DATA"
+start = 18_068_000
+end = 18_111_000
+kind = "ham"
+regions = [1]
+sub = true
+mode = "cw"
+
+[[band]]
+name = "PHONE"
+start = 18_111_000
+end = 18_168_000
+kind = "ham"
+regions = [1]
+sub = true
+mode = "usb"
+
+[[band]]
+name = "CW · DATA"
+start = 21_000_000
+end = 21_151_000
+kind = "ham"
+regions = [1]
+sub = true
+mode = "cw"
+
+[[band]]
+name = "PHONE"
+start = 21_151_000
+end = 21_450_000
+kind = "ham"
+regions = [1]
+sub = true
+mode = "usb"
+
+[[band]]
+name = "CW · DATA"
+start = 24_890_000
+end = 24_931_000
+kind = "ham"
+regions = [1]
+sub = true
+mode = "cw"
+
+[[band]]
+name = "PHONE"
+start = 24_931_000
+end = 24_990_000
+kind = "ham"
+regions = [1]
+sub = true
+mode = "usb"
+
+[[band]]
+name = "CW · DATA"
+start = 28_000_000
+end = 28_320_000
+kind = "ham"
+regions = [1]
+sub = true
+mode = "cw"
+
+[[band]]
+name = "PHONE"
+start = 28_320_000
+end = 29_700_000
+kind = "ham"
+regions = [1]
+sub = true
+mode = "usb"
+
+# MARK: Aviation
+
+[[band]]
+name = "AIR NAV"
+start = 108_000_000
+end = 118_000_000
+kind = "air"
+mode = "am"
+
+[[band]]
+name = "AIRBAND"
+start = 118_000_000
+end = 137_000_000
+kind = "air"
+mode = "am"
+
+[[band]]
+name = "MIL AIR"
+start = 225_000_000
+end = 380_000_000
+kind = "air"
+mode = "am"
+
+[[band]]
+name = "ADS-B"
+start = 1_089_000_000
+end = 1_091_000_000
+kind = "air"
+
+# MARK: Marine
+
+[[band]]
+name = "MARINE VHF"
+start = 156_000_000
+end = 162_025_000
+kind = "marine"
+mode = "nfm"
+
+[[band]]
+name = "NOAA WX"
+start = 162_400_000
+end = 162_550_000
+kind = "utility"
+regions = [2]
+mode = "nfm"
+
+# MARK: Personal radio, ISM
+
+[[band]]
+name = "CB"
+start = 26_965_000
+end = 27_405_000
+kind = "cb"
+regions = [2]
+mode = "am"
+
+[[band]]
+name = "CB"
+start = 26_965_000
+end = 27_405_000
+kind = "cb"
+regions = [1, 3]
+mode = "nfm"
+
+[[band]]
+name = "PMR446"
+start = 446_000_000
+end = 446_200_000
+kind = "cb"
+regions = [1]
+mode = "nfm"
+
+[[band]]
+name = "FRS · GMRS"
+start = 462_550_000
+end = 467_725_000
+kind = "cb"
+regions = [2]
+mode = "nfm"
+
+[[band]]
+name = "ISM 433"
+start = 433_050_000
+end = 434_790_000
+kind = "ism"
+regions = [1]
+
+[[band]]
+name = "ISM 868"
+start = 863_000_000
+end = 870_000_000
+kind = "ism"
+regions = [1]
+
+# MARK: Satellites
+
+[[band]]
+name = "WX SAT"
+start = 137_000_000
+end = 138_000_000
+kind = "satellite"
+mode = "wfm"

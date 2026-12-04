@@ -76,6 +76,28 @@ pub fn span(hz: f64) -> String {
     }
 }
 
+/// A frequency as short as it can be exactly: `14.15 MHz`, `5.3515 MHz`, `530 kHz`, `148.5 kHz`.
+pub fn short(hz: f64) -> String {
+    let (v, unit) = if hz >= 1e6 { (hz / 1e6, "MHz") } else { (hz / 1e3, "kHz") };
+    let mut t = format!("{v:.6}");
+    while t.ends_with('0') {
+        t.pop();
+    }
+    if t.ends_with('.') {
+        t.pop();
+    }
+    format!("{t} {unit}")
+}
+
+/// A range in one unit: `13.57–13.87 MHz`.
+pub fn range(lo: f64, hi: f64) -> String {
+    let (a, b) = (short(lo), short(hi));
+    match (a.rsplit_once(' '), b.rsplit_once(' ')) {
+        (Some((av, au)), Some((_, bu))) if au == bu => format!("{av}–{b}"),
+        _ => format!("{a}–{b}"),
+    }
+}
+
 /// A nice tick spacing (1, 2 or 5 × 10ⁿ Hz) giving about `target` ticks over `span_hz`.
 pub fn tick(span_hz: f64, target: f64) -> f64 {
     let raw = span_hz / target.max(1.0);
@@ -95,6 +117,16 @@ pub fn tick(span_hz: f64, target: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_frequencies() {
+        assert_eq!(short(14_150_000.0), "14.15 MHz");
+        assert_eq!(short(5_351_500.0), "5.3515 MHz");
+        assert_eq!(short(530_000.0), "530 kHz");
+        assert_eq!(short(148_500.0), "148.5 kHz");
+        assert_eq!(range(13_570_000.0, 13_870_000.0), "13.57–13.87 MHz");
+        assert_eq!(range(530_000.0, 1_700_000.0), "530 kHz–1.7 MHz");
+    }
 
     #[test]
     fn parses_the_usual_ways() {

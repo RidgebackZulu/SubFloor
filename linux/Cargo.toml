@@ -19,6 +19,7 @@ pollster = "1.0"
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+serde_json = "1"
 log = "0.4"
 libloading = "0.9"
 

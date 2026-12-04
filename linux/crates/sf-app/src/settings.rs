@@ -184,6 +184,14 @@ pub struct Settings {
     /// The view, relative to the centre frequency (None: the whole span).
     pub view: Option<(f64, f64)>,
     pub show_perf: bool,
+    // Overlays.
+    pub show_bands: bool,
+    /// The ITU region for the band plan: 1, 2 or 3 (0: from the time zone).
+    pub band_region: u8,
+    pub show_bookmarks: bool,
+    pub show_times: bool,
+    /// "auto" (10-bit when the desktop shows 10 bits), "8" or "10".
+    pub color_depth: String,
 }
 
 impl Default for Settings {
@@ -240,11 +248,21 @@ impl Default for Settings {
             split: 0.36,
             view: None,
             show_perf: false,
+            show_bands: true,
+            band_region: 0,
+            show_bookmarks: true,
+            show_times: true,
+            color_depth: "auto".into(),
         }
     }
 }
 
 impl Settings {
+    /// The band plan's region: the chosen one, else the time zone's.
+    pub fn region(&self) -> u8 {
+        if (1..=3).contains(&self.band_region) { self.band_region } else { crate::bandplan::region_from_timezone() }
+    }
+
     pub fn path() -> PathBuf {
         crate::theme::config_home().join("subfloor/native.toml")
     }

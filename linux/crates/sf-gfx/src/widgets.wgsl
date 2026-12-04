@@ -645,9 +645,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         default: { c = vec4<f32>(0.0); }
     }
     // Dither against banding in the soft gradients.
-    let n = (hash12(in.pos.xy) - 0.5) / 255.0;
+    let n = (hash12(in.pos.xy) - 0.5) / LEVELS;
     return vec4<f32>(c.rgb + vec3<f32>(n) * c.a, c.a);
 }
+
+// Output levels per channel: 255, or 1023 on a 10-bit display (set when the pipeline is made).
+override LEVELS: f32 = 255.0;
 
 // MARK: The cached faceplate
 

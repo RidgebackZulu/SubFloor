@@ -4,11 +4,34 @@
 //! Click tunes, the wheel tunes by the step (Ctrl or Shift + wheel zooms), dragging pans (or, at
 //! full span, drags the band like a dial), dragging a passband edge sets the bandwidth, dragging
 //! the scale strip resizes the split, and a double-click shows the whole span again.
+//!
+//! Overlays: the band plan along the bottom of the spectrum (click a band to go there), bookmark
+//! flags (click one to tune it), and UTC time marks down the waterfall.
 
 use super::{Skin, c32, c32a, freq};
+use crate::bandplan::{Band, BandPlan};
+use crate::bookmarks::{Bookmark, Bookmarks};
 use crate::radio::Radio;
-use crate::settings::Settings;
+use crate::settings::{Mode, Settings};
 use egui::{Align2, CornerRadius, Id, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use std::collections::VecDeque;
+
+/// What the overlays draw from.
+pub struct Overlays<'a> {
+    pub plan: &'a BandPlan,
+    pub bookmarks: &'a mut Bookmarks,
+    /// When each waterfall row arrived (Unix seconds), the newest last.
+    pub row_times: &'a VecDeque<f64>,
+    /// Part of the display under another panel: the pointer there is not the display's.
+    pub covered: Option<Rect>,
+    /// The bookmarks list is open.
+    pub list_open: &'a mut bool,
+}
+
+/// The band plan strip's height, points.
+const STRIP_H: f32 = 15.0;
+/// How quickly a zoom eases into place, seconds.
+const ZOOM_EASE_S: f64 = 0.04;
 
 /// What the GPU needs to draw the display this frame.
 pub struct DisplayOut {
@@ -81,6 +104,47 @@ pub fn tune(s: &mut Settings, hz: f64) {
     }
 }
 
+/// Tunes to a bookmark: its mode, bandwidth and frequency.
+pub fn apply_bookmark(s: &mut Settings, b: &Bookmark) {
+    s.mode = b.mode;
+    let (lo, hi) = s.mode.bandwidth_range();
+    s.bandwidth_hz = b.bandwidth_hz.clamp(lo, hi);
+    tune(s, b.frequency_hz);
+}
+
+/// Shows a band (or sub-band): the radio retunes if it does not cover it, the view zooms to it,
+/// and the VFO moves to its middle (in the band's mode) unless it is already inside.
+pub fn go_to_band(s: &mut Settings, lo: f64, hi: f64, mode: Option<Mode>) {
+    let full = span(s);
+    let mid = (lo + hi) / 2.0;
+    let width = (hi - lo) * 1.08;
+    if width >= full * 0.999 {
+        s.center_hz = mid;
+        s.view = None;
+    } else {
+        if lo < s.center_hz - full / 2.0 || hi > s.center_hz + full / 2.0 {
+            s.center_hz = mid;
+        }
+        set_view(s, mid - width / 2.0, width);
+    }
+    if !(lo..hi).contains(&s.vfo_hz) {
+        if let Some(m) = mode
+            && m != s.mode
+        {
+            s.mode = m;
+            s.bandwidth_hz = m.default_bandwidth();
+        }
+        let step = s.step_hz.max(1.0);
+        tune(s, (mid / step).round() * step);
+    }
+}
+
+/// Hours, minutes and seconds (UTC) of a Unix time.
+pub fn utc(t: f64) -> (u32, u32, u32) {
+    let d = t.rem_euclid(86_400.0) as u32;
+    (d / 3600, d / 60 % 60, d % 60)
+}
+
 /// A notice when the RSP is wanted but not running: (what happened, what to do).
 fn notice(s: &Settings, radio: &Radio) -> Option<(String, String)> {
     use crate::settings::Source;
@@ -99,7 +163,7 @@ fn notice(s: &Settings, radio: &Radio) -> Option<(String, String)> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radio, changed: &mut bool) -> DisplayOut {
+pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radio, ov: &mut Overlays, changed: &mut bool) -> DisplayOut {
     let id = Id::unique("display");
     super::controls::well(skin, rect, 6.0, 7.0);
     let inner = rect.shrink(5.0);
@@ -109,14 +173,33 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
     let axis = Rect::from_min_size(pos2(inner.left(), spec.bottom()), vec2(inner.width(), axis_h));
     let wf = Rect::from_min_max(pos2(inner.left(), axis.bottom()), inner.max);
 
-    let (mut vstart, mut vspan) = view(s);
+    // The view as shown: a zoom eases towards the settings' view (below); pointing and dragging act
+    // on what is on screen.
+    let anim_key = id.with("shown view");
+    let (vstart, vspan) = ui.data(|d| d.get_temp::<(f64, f64)>(anim_key)).unwrap_or_else(|| view(s));
     let x_of = |hz: f64, vstart: f64, vspan: f64| inner.left() + ((hz - vstart) / vspan) as f32 * inner.width();
     let hz_at = |x: f32, vstart: f64, vspan: f64| vstart + ((x - inner.left()) / inner.width()) as f64 * vspan;
     let mut moved = false;
+    let strip = s.show_bands.then(|| Rect::from_min_max(pos2(spec.left(), spec.bottom() - STRIP_H), spec.max));
+    let region = s.region();
 
     // MARK: Input
     let response = ui.interact(inner, id, Sense::click_and_drag());
-    let pointer = response.hover_pos();
+    let pointer = response.hover_pos().filter(|p| !ov.covered.is_some_and(|c| c.contains(*p)));
+    // The band (or sub-band) under a point of the strip.
+    let band_under = |p: Pos2, vstart: f64, vspan: f64| -> Option<(Band, Option<Band>)> {
+        if !strip.is_some_and(|r| r.contains(p)) {
+            return None;
+        }
+        let hz = hz_at(p.x, vstart, vspan);
+        let band = ov.plan.band_at(region, hz)?;
+        let px_per_hz = inner.width() as f64 / vspan;
+        let subs: Vec<&Band> = ov.plan.subs_of(region, band).collect();
+        let sub = (!subs.is_empty() && subs.iter().all(|b| (b.end - b.start) as f64 * px_per_hz >= SUB_MIN_PX))
+            .then(|| subs.into_iter().find(|b| b.contains(hz)).cloned())
+            .flatten();
+        Some((band.clone(), sub))
+    };
     let (lo_off, hi_off) = s.mode.passband(s.bandwidth_hz);
     let edge_hit = |p: Pos2, vstart: f64, vspan: f64, vfo: f64| -> Option<bool> {
         if axis.contains(p) {
@@ -182,15 +265,19 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
                 *changed = true;
             }
         }
-        (vstart, vspan) = view(s);
     }
     if response.clicked()
         && let Some(p) = response.interact_pointer_pos()
         && !axis.contains(p)
     {
-        let hz = hz_at(p.x, vstart, vspan);
-        let step = s.step_hz.max(1.0);
-        tune(s, (hz / step).round() * step);
+        if let Some((band, sub)) = band_under(p, vstart, vspan) {
+            let b = sub.as_ref().unwrap_or(&band);
+            go_to_band(s, b.start_hz(), b.end_hz(), b.mode.or(band.mode));
+        } else {
+            let hz = hz_at(p.x, vstart, vspan);
+            let step = s.step_hz.max(1.0);
+            tune(s, (hz / step).round() * step);
+        }
         *changed = true;
     }
     if response.double_clicked() {
@@ -198,24 +285,24 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
         moved = true;
         *changed = true;
     }
-    let (tune_notches, zoom_notches) = super::controls::wheel_split(ui, id, inner);
+    let (tune_notches, zoom_notches) = if pointer.is_some() { super::controls::wheel_split(ui, id, inner) } else { (0.0, 0.0) };
     if zoom_notches != 0.0 {
         let around = pointer.map(|p| hz_at(p.x, vstart, vspan)).unwrap_or(s.vfo_hz);
         zoom(s, 0.8f64.powf(zoom_notches as f64), around);
         moved = true;
         *changed = true;
-        (vstart, vspan) = view(s);
     }
     if tune_notches != 0.0 {
         let step = s.step_hz.max(1.0);
         tune(s, ((s.vfo_hz / step).round() + tune_notches.round() as f64) * step);
         *changed = true;
-        (vstart, vspan) = view(s);
     }
     // Cursor shapes: resize on the passband edges and the split, a cross elsewhere.
     if let Some(p) = pointer {
         let icon = if axis.contains(p) {
             egui::CursorIcon::ResizeVertical
+        } else if band_under(p, vstart, vspan).is_some() {
+            egui::CursorIcon::PointingHand
         } else if edge_hit(p, vstart, vspan, s.vfo_hz).is_some() {
             egui::CursorIcon::ResizeHorizontal
         } else if response.dragged() {
@@ -225,6 +312,22 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
         };
         ui.ctx().set_cursor_icon(icon);
     }
+
+    // MARK: The zoom, easing into place
+    // A new span (a zoom) eases there; a pan or a retune at the same span follows at once.
+    let (ts, tw) = view(s);
+    let (vstart, vspan) = if (vspan - tw).abs() <= tw * 1e-9 {
+        (ts, tw)
+    } else {
+        let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1) as f64;
+        let k = 1.0 - (-dt / ZOOM_EASE_S).exp();
+        let lo = vstart + (ts - vstart) * k;
+        let hi = (vstart + vspan) + (ts + tw - vstart - vspan) * k;
+        let px_hz = tw / inner.width() as f64;
+        moved = true;
+        if (lo - ts).abs().max((hi - ts - tw).abs()) < px_hz * 0.5 { (ts, tw) } else { (lo, hi - lo) }
+    };
+    ui.data_mut(|d| d.insert_temp(anim_key, (vstart, vspan)));
 
     // MARK: The trace, per pixel column
     let spectrum_px = skin.px(spec);
@@ -349,10 +452,44 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
         c32(pal.bg),
     );
 
+    // The band plan strip, and faint band edges up the spectrum.
+    if let Some(strip) = strip {
+        draw_band_strip(&painter, skin, ov.plan, region, strip, spec, vstart, vspan);
+    }
+    // UTC time marks down the left of the waterfall.
+    if s.show_times {
+        draw_time_marks(&painter, skin, wf, ov.row_times);
+    }
+    // Bookmark flags.
+    if s.show_bookmarks {
+        let top = spec.top() + 22.0;
+        let bottom = strip.map(|r| r.top()).unwrap_or(spec.bottom());
+        if let Some(b) = bookmark_flags(ui, skin, &painter, id, ov.bookmarks, top, bottom, spec, vstart, vspan) {
+            apply_bookmark(s, &b);
+            *changed = true;
+        }
+    }
+
+    // Overlay switches, top right.
+    let mut x = spec.right() - 8.0;
+    let mut list_open = *ov.list_open;
+    let pills: [(&str, &mut bool, &str); 4] = [
+        ("LIST", &mut list_open, "the bookmarks list (K)"),
+        ("UTC", &mut s.show_times, "time marks down the waterfall (T)"),
+        ("FLAGS", &mut s.show_bookmarks, "bookmark flags"),
+        ("BANDS", &mut s.show_bands, "the band plan (L)"),
+    ];
+    for (label, on, tip) in pills {
+        if pill(ui, skin, &painter, id.with(label), &mut x, spec.top() + 5.0, label, *on).on_hover_text(tip).clicked() {
+            *on = !*on;
+            *changed = true;
+        }
+    }
+    *ov.list_open = list_open;
     if s.view.is_some() {
         let full = span(s);
         painter.text(
-            pos2(spec.right() - 8.0, spec.top() + 6.0),
+            pos2(x - 6.0, spec.top() + 6.0),
             Align2::RIGHT_TOP,
             format!("ZOOM ×{:.1}  {}", full / vspan, freq::span(vspan)),
             egui::FontId::monospace(10.0),
@@ -411,13 +548,29 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
         painter.line_segment([pos2(x, spec.top()), pos2(x, wf.bottom())], Stroke::new(1.0, c32a(pal.display_text, 0.22)));
         let hz = hz_at(p.x, vstart, vspan);
         let mut text = format!("{:.4} MHz", hz / 1e6);
-        if spec.contains(p) {
+        if let Some((band, sub)) = band_under(p, vstart, vspan) {
+            let b = sub.as_ref().unwrap_or(&band);
+            let name = match &sub {
+                Some(sub) => format!("{} {}", band.name, sub.name),
+                None => band.name.clone(),
+            };
+            let mode = b.mode.or(band.mode).map(|m| format!("  {}", m.label())).unwrap_or_default();
+            text = format!("{name}   {}{mode}   click to go there", freq::range(b.start_hz(), b.end_hz()));
+        } else if spec.contains(p) {
             let db = spec_top - (p.y - spec.top()) / spec.height() * (spec_top - spec_bottom);
             text.push_str(&format!("   {db:.1} dB"));
         } else if wf.contains(p) {
-            let rows = (p.y - wf.top()) * skin.ppp;
-            let secs = rows / s.rows_per_sec.max(1.0) as f32;
-            text.push_str(&format!("   −{secs:.1} s"));
+            let age = ((p.y - wf.top()) * skin.ppp) as usize;
+            let n = ov.row_times.len();
+            if age < n {
+                let t = ov.row_times[n - 1 - age];
+                let (h, m, sec) = utc(t);
+                let ago = ov.row_times[n - 1] - t;
+                text.push_str(&format!("   {h:02}:{m:02}:{sec:02} UTC   −{ago:.1} s"));
+            } else {
+                let secs = age as f32 / s.rows_per_sec.max(1.0) as f32;
+                text.push_str(&format!("   −{secs:.1} s"));
+            }
         }
         let galley = painter.layout_no_wrap(text, egui::FontId::monospace(10.5), c32(pal.display_text));
         let mut pos = p + vec2(12.0, -24.0);
@@ -442,4 +595,209 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
         columns,
         moved,
     }
+}
+
+/// Sub-bands show once each is at least this wide, pixels.
+const SUB_MIN_PX: f64 = 44.0;
+
+#[allow(clippy::too_many_arguments)]
+fn draw_band_strip(painter: &egui::Painter, skin: &Skin, plan: &BandPlan, region: u8, strip: Rect, spec: Rect, vstart: f64, vspan: f64) {
+    let x_of = |hz: f64| strip.left() + ((hz - vstart) / vspan) as f32 * strip.width();
+    let font = egui::FontId::new(9.0, egui::FontFamily::Name("label".into()));
+    let px_per_hz = strip.width() as f64 / vspan;
+    painter.rect_filled(strip, CornerRadius::ZERO, c32a(skin.pal.display_bottom, 0.55));
+    for band in plan.bands_in(region, vstart, vstart + vspan) {
+        let col = band.rgb();
+        let (x0, x1) = (x_of(band.start_hz()), x_of(band.end_hz()));
+        // The band's edges, faintly, up the spectrum.
+        for x in [x0, x1] {
+            if x > spec.left() + 1.0 && x < spec.right() - 1.0 {
+                let x = x.round() + 0.5;
+                painter.line_segment([pos2(x, spec.top()), pos2(x, strip.top())], Stroke::new(1.0, c32a(col, 0.16)));
+            }
+        }
+        let subs: Vec<&Band> = plan.subs_of(region, band).collect();
+        let show_subs = !subs.is_empty() && subs.iter().all(|b| (b.end - b.start) as f64 * px_per_hz >= SUB_MIN_PX);
+        let segments: Vec<(f64, f64, String)> = if show_subs {
+            subs.iter().map(|b| (b.start_hz(), b.end_hz(), format!("{} {}", band.name, b.name))).collect()
+        } else {
+            vec![(band.start_hz(), band.end_hz(), band.name.clone())]
+        };
+        for (k, (lo, hi, label)) in segments.into_iter().enumerate() {
+            let sx0 = x_of(lo).max(strip.left());
+            let sx1 = x_of(hi).min(strip.right());
+            if sx1 - sx0 < 1.0 {
+                continue;
+            }
+            let r = Rect::from_x_y_ranges(sx0..=sx1, strip.y_range());
+            painter.rect_filled(r, CornerRadius::ZERO, c32a(col, if k % 2 == 0 { 0.20 } else { 0.13 }));
+            painter.line_segment([pos2(sx0, r.top() + 0.5), pos2(sx1, r.top() + 0.5)], Stroke::new(1.5, c32a(col, 0.85)));
+            if k > 0 {
+                painter.line_segment([pos2(sx0, r.top()), pos2(sx0, r.bottom())], Stroke::new(1.0, c32a(col, 0.5)));
+            }
+            let text = c32(crate::theme::mix(col, [1.0; 3], 0.45));
+            let galley = painter.layout_no_wrap(label, font.clone(), text);
+            if galley.size().x + 8.0 <= r.width() {
+                let pos = pos2(r.center().x - galley.size().x / 2.0, r.center().y - galley.size().y / 2.0 + 0.5);
+                painter.galley(pos, galley, text);
+            }
+        }
+    }
+}
+
+fn draw_time_marks(painter: &egui::Painter, skin: &Skin, wf: Rect, times: &VecDeque<f64>) {
+    let n = times.len();
+    if n < 3 {
+        return;
+    }
+    let ppp = skin.ppp;
+    let visible = ((wf.height() * ppp) as usize).min(n - 1);
+    // Marks at least ~50 points apart, at round times.
+    let k = visible.clamp(1, 300);
+    let secs = (times[n - 1] - times[n - 1 - k]).max(1e-3);
+    let points_per_s = k as f64 / secs / ppp as f64;
+    let interval = [1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0]
+        .into_iter()
+        .find(|t| t * points_per_s >= 50.0)
+        .unwrap_or(3600.0);
+    let font = egui::FontId::monospace(9.5);
+    let mut last_y = f32::MIN;
+    for age in 0..visible {
+        let (newer, older) = (times[n - 1 - age], times[n - 2 - age]);
+        let mark = (newer / interval).floor();
+        if mark == (older / interval).floor() {
+            continue;
+        }
+        let y = wf.top() + (age as f32 + 0.5) / ppp;
+        if y - last_y < 30.0 || y > wf.bottom() - 6.0 {
+            continue;
+        }
+        last_y = y;
+        let (h, m, sec) = utc(mark * interval);
+        let label = if interval >= 60.0 { format!("{h:02}:{m:02}") } else { format!("{h:02}:{m:02}:{sec:02}") };
+        let y = y.round() + 0.5;
+        painter.line_segment([pos2(wf.left(), y), pos2(wf.right(), y)], Stroke::new(1.0, c32a(skin.pal.display_text, 0.06)));
+        painter.line_segment([pos2(wf.left(), y), pos2(wf.left() + 9.0, y)], Stroke::new(1.0, c32a(skin.pal.display_text, 0.7)));
+        let galley = painter.layout_no_wrap(label, font.clone(), c32a(skin.pal.display_text, 0.85));
+        let pos = pos2(wf.left() + 12.0, y - galley.size().y / 2.0);
+        painter.rect_filled(
+            Rect::from_min_size(pos, galley.size()).expand2(vec2(3.0, 1.0)),
+            CornerRadius::same(2),
+            c32a(skin.pal.display_bottom, 0.6),
+        );
+        painter.galley(pos, galley, c32(skin.pal.display_text));
+    }
+}
+
+/// Draws the bookmarks in view as flags on poles; returns the one clicked.
+#[allow(clippy::too_many_arguments)]
+fn bookmark_flags(
+    ui: &Ui,
+    skin: &Skin,
+    painter: &egui::Painter,
+    id: Id,
+    bookmarks: &Bookmarks,
+    top: f32,
+    bottom: f32,
+    spec: Rect,
+    vstart: f64,
+    vspan: f64,
+) -> Option<Bookmark> {
+    let x_of = |hz: f64| spec.left() + ((hz - vstart) / vspan) as f32 * spec.width();
+    let font = egui::FontId::new(9.0, egui::FontFamily::Name("label".into()));
+    let mut shown: Vec<(f32, &Bookmark)> = bookmarks
+        .list
+        .iter()
+        .filter(|b| b.frequency_hz >= vstart && b.frequency_hz <= vstart + vspan)
+        .map(|b| (x_of(b.frequency_hz), b))
+        .collect();
+    shown.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Three rows of flags; one that fits in none shows as a pole only.
+    const ROWS: usize = 3;
+    let mut row_end = [f32::MIN; ROWS];
+    let mut clicked = None;
+    let mut hovered: Option<(Rect, &Bookmark)> = None;
+    for (x, b) in shown {
+        let col = b.rgb();
+        let x = x.round() + 0.5;
+        let galley = painter.layout_no_wrap(b.name.clone(), font.clone(), c32(skin.pal.bg));
+        let w = galley.size().x + 10.0;
+        // Flags fly to the right of their pole, or to the left near the right edge.
+        let left = if x + w > spec.right() - 2.0 { x - w } else { x };
+        let row = (0..ROWS).find(|&r| row_end[r] < left - 3.0);
+        let y = top + row.unwrap_or(0) as f32 * 16.0;
+        painter.line_segment([pos2(x, if row.is_some() { y } else { top }), pos2(x, bottom)], Stroke::new(1.0, c32a(col, 0.3)));
+        let Some(row) = row else { continue };
+        row_end[row] = left + w;
+        let flag = Rect::from_min_size(pos2(left, y), vec2(w, 14.0));
+        let resp = ui.interact(flag, id.with(("bookmark", &b.id)), Sense::click());
+        let a = if resp.hovered() { 1.0 } else { 0.82 };
+        painter.rect_filled(flag, CornerRadius::same(3), c32a(col, a));
+        painter.galley(pos2(flag.left() + 5.0, flag.center().y - galley.size().y / 2.0 + 0.5), galley, c32(skin.pal.bg));
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            hovered = Some((flag, b));
+        }
+        if resp.clicked() {
+            clicked = Some(b.clone());
+        }
+    }
+    // What a hovered flag is.
+    if let Some((flag, b)) = hovered {
+        let mut lines =
+            vec![b.name.clone(), format!("{:.4} MHz  {}  {}", b.frequency_hz / 1e6, b.mode.label(), freq::span(b.bandwidth_hz))];
+        if let Some(g) = &b.group {
+            lines.push(format!("group: {g}"));
+        }
+        if let Some(n) = b.notes.as_deref().filter(|n| !n.is_empty()) {
+            lines.push(n.chars().take(80).collect());
+        }
+        lines.push("click to tune · K for the list".into());
+        let font = egui::FontId::monospace(10.0);
+        let w = lines.iter().map(|l| painter.layout_no_wrap(l.clone(), font.clone(), egui::Color32::WHITE).size().x).fold(0.0, f32::max);
+        let mut r = Rect::from_min_size(pos2(flag.left(), flag.bottom() + 4.0), vec2(w + 14.0, lines.len() as f32 * 14.0 + 8.0));
+        if r.right() > spec.right() - 4.0 {
+            r = r.translate(vec2(spec.right() - 4.0 - r.right(), 0.0));
+        }
+        painter.rect_filled(r, CornerRadius::same(4), c32a(skin.pal.display_bottom, 0.95));
+        painter.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, c32a(b.rgb(), 0.7)), egui::StrokeKind::Inside);
+        for (i, l) in lines.iter().enumerate() {
+            let c = if i == 0 { c32(b.rgb()) } else { c32a(skin.pal.display_text, 0.85) };
+            painter.text(r.min + vec2(7.0, 4.0 + i as f32 * 14.0), Align2::LEFT_TOP, l, font.clone(), c);
+        }
+    }
+    clicked
+}
+
+/// A small switch drawn in the display glass, right-aligned at `x` (which moves left past it).
+#[allow(clippy::too_many_arguments)]
+fn pill(ui: &Ui, skin: &Skin, painter: &egui::Painter, id: Id, x: &mut f32, y: f32, label: &str, on: bool) -> egui::Response {
+    let font = egui::FontId::new(8.5, egui::FontFamily::Name("label".into()));
+    let pal = &skin.pal;
+    let galley = painter.layout_no_wrap(label.to_string(), font, c32(pal.bg));
+    let r = Rect::from_min_size(pos2(*x - galley.size().x - 12.0, y), vec2(galley.size().x + 12.0, 14.0));
+    *x = r.left() - 5.0;
+    let resp = ui.interact(r, id, Sense::click());
+    let hover = resp.hovered();
+    if on {
+        painter.rect_filled(r, CornerRadius::same(7), c32a(pal.accent, if hover { 0.95 } else { 0.78 }));
+    } else {
+        painter.rect_filled(r, CornerRadius::same(7), c32a(pal.display_bottom, 0.7));
+        painter.rect_stroke(
+            r,
+            CornerRadius::same(7),
+            Stroke::new(1.0, c32a(pal.accent, if hover { 0.8 } else { 0.4 })),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let color = if on { c32(pal.bg) } else { c32a(pal.display_text, 0.75) };
+    painter.galley_with_override_text_color(
+        pos2(r.center().x - galley.size().x / 2.0, r.center().y - galley.size().y / 2.0 + 0.5),
+        galley,
+        color,
+    );
+    if hover {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
 }
