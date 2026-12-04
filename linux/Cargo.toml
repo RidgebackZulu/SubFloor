@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sf-dsp", "crates/sf-gfx", "crates/sf-sdrplay", "crates/sf-app"]
+members = ["crates/sf-dsp", "crates/sf-gfx", "crates/sf-sdrplay", "crates/sf-audio", "crates/sf-app"]
 
 [workspace.package]
 version = "0.1.0"

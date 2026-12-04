@@ -42,6 +42,8 @@ pub struct AnalyzerControl {
     pub active_stream: std::sync::atomic::AtomicU32,
     pub ffts: AtomicU64,
     pub dropped_frames: AtomicU64,
+    /// Blocks the receiver could not take in time.
+    pub dropped_tee: AtomicU64,
 }
 
 impl AnalyzerControl {
@@ -53,6 +55,7 @@ impl AnalyzerControl {
             active_stream: std::sync::atomic::AtomicU32::new(u32::MAX),
             ffts: AtomicU64::new(0),
             dropped_frames: AtomicU64::new(0),
+            dropped_tee: AtomicU64::new(0),
         })
     }
 
@@ -256,7 +259,14 @@ fn send(out: &SyncSender<SpectrumFrame>, frame: SpectrumFrame, control: &Analyze
     }
 }
 
-pub fn spawn(control: Arc<AnalyzerControl>, input: Receiver<IqBlock>, out: SyncSender<SpectrumFrame>) -> std::thread::JoinHandle<()> {
+/// Starts the analyzer. Each block from the active source is also passed to `tee` (the receiver)
+/// before it is analysed.
+pub fn spawn(
+    control: Arc<AnalyzerControl>,
+    input: Receiver<IqBlock>,
+    out: SyncSender<SpectrumFrame>,
+    tee: Option<SyncSender<IqBlock>>,
+) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("sf-analyzer".into())
         .spawn(move || {
@@ -280,6 +290,11 @@ pub fn spawn(control: Arc<AnalyzerControl>, input: Receiver<IqBlock>, out: SyncS
                 if active != u32::MAX && block.stream != active {
                     continue;
                 }
+                if let Some(t) = &tee
+                    && t.try_send(block.clone()).is_err()
+                {
+                    control.dropped_tee.fetch_add(1, Ordering::Relaxed);
+                }
                 if !state.feed(&block, &out, &control) {
                     return;
                 }
@@ -300,7 +315,7 @@ mod tests {
                 C32::new(amp * ph.cos() as f32, amp * ph.sin() as f32)
             })
             .collect();
-        IqBlock { samples, center_hz: 14e6, rate_hz: rate, t0, overload: false, stream: 0 }
+        IqBlock { samples: std::sync::Arc::new(samples), center_hz: 14e6, rate_hz: rate, t0, overload: false, stream: 0 }
     }
 
     #[test]

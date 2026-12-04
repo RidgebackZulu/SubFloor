@@ -5,6 +5,7 @@ pub mod analyzer;
 pub mod demo;
 pub mod morse;
 pub mod rsp;
+pub mod rx;
 pub mod window;
 
 pub use rustfft::num_complex::Complex32 as C32;
@@ -13,7 +14,8 @@ pub use rustfft::num_complex::Complex32 as C32;
 /// above all) can place it correctly even while the radio is being retuned.
 #[derive(Clone, Debug)]
 pub struct IqBlock {
-    pub samples: Vec<C32>,
+    /// Shared, so the analyzer and the receiver read the same samples without copying them.
+    pub samples: std::sync::Arc<Vec<C32>>,
     /// The centre frequency of these samples, in Hz.
     pub center_hz: f64,
     /// The sample rate (after decimation), in Hz.

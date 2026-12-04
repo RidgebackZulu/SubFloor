@@ -22,6 +22,8 @@ pub struct Gfx {
     pub format: wgpu::TextureFormat,
     pub adapter: String,
     pub discrete: bool,
+    /// Rendering without a window (no audio either).
+    pub headless: bool,
 }
 
 pub struct App {
@@ -76,7 +78,7 @@ impl App {
         let theme = Theme::load();
         let pal = Palette::from_theme(&theme);
         style(&ctx, &pal);
-        let radio = Radio::new(&settings);
+        let radio = Radio::new(&settings, gfx.headless);
         let egui_renderer = Renderer::new(&gfx.device, gfx.format, RendererOptions::default());
         let widgets = WidgetRenderer::new(&gfx.device, gfx.format);
         // Waterfall history: generous on a discrete GPU, modest on an integrated one.
@@ -192,7 +194,9 @@ impl App {
             let top = Rect::from_min_size(screen.min, vec2(screen.width(), panel::TOP_H));
             let status = Rect::from_min_max(pos2(screen.left(), screen.bottom() - panel::STATUS_H), screen.max);
             let side = Rect::from_min_max(pos2(screen.right() - panel::SIDE_W, top.bottom()), pos2(screen.right(), status.top()));
-            let disp = Rect::from_min_max(pos2(screen.left() + 8.0, top.bottom() + 8.0), pos2(side.left() - 8.0, status.top() - 8.0));
+            let rx = Rect::from_min_max(pos2(screen.left(), status.top() - panel::RX_H), pos2(side.left(), status.top()));
+            let disp = Rect::from_min_max(pos2(screen.left() + 8.0, top.bottom() + 8.0), pos2(side.left() - 8.0, rx.top() - 6.0));
+            panel::receiver(ui, &mut skin, rx, settings, radio, &mut changed);
             panel::top(ui, &mut skin, top, settings, radio, &mut changed);
             panel::side(ui, &mut skin, side, settings, radio, &mut changed, &mut colormap_changed);
             panel::status(ui, &mut skin, status, settings, radio, &theme_name, fps, &mut show_help);
@@ -416,6 +420,11 @@ fn keyboard(ctx: &egui::Context, s: &mut Settings, changed: &mut bool, help: &mu
             Key::X => display::zoom(s, 2.0, s.vfo_hz),
             Key::Num0 => s.view = None,
             Key::P => s.peak_hold = !s.peak_hold,
+            Key::Q => s.squelch_on = !s.squelch_on,
+            Key::N => s.nr_on = !s.nr_on,
+            Key::U => s.mute = !s.mute,
+            Key::Minus => s.volume = (s.volume - 0.05).max(0.0),
+            Key::Equals | Key::Plus => s.volume = (s.volume + 0.05).min(1.0),
             Key::V => s.persistence = !s.persistence,
             Key::A => s.auto_levels = !s.auto_levels,
             Key::F => {
@@ -452,6 +461,8 @@ fn help_overlay(ui: &egui::Ui, skin: &Skin, disp: Rect) {
         (", .", "move half a span down / up (or PgDn PgUp)"),
         ("F", "type a frequency (14.074, 7074k, +5k)"),
         ("M", "next mode (Shift: previous)"),
+        ("− = U", "volume down / up, mute"),
+        ("Q N", "squelch, noise reduction"),
         ("[ ]", "narrower / wider bandwidth"),
         ("Z X 0", "zoom in / out / whole span"),
         ("P V A", "peak hold / persistence / auto levels"),

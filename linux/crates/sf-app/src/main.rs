@@ -3,10 +3,12 @@
 mod app;
 mod gpu;
 mod hw;
+mod listen;
 mod radio;
 mod settings;
 mod theme;
 mod ui;
+mod wav;
 
 use app::{App, Gfx};
 use settings::Settings;
@@ -283,7 +285,8 @@ fn start(el: &ActiveEventLoop, settings: Settings) -> Result<Running, String> {
     config.present_mode = wgpu::PresentMode::AutoVsync;
     config.desired_maximum_frame_latency = 1;
     surface.configure(&device, &config);
-    let gfx = Gfx { device, queue, format: config.format, adapter: gpu::describe(&adapter), discrete: gpu::discrete(&adapter) };
+    let gfx =
+        Gfx { device, queue, format: config.format, adapter: gpu::describe(&adapter), discrete: gpu::discrete(&adapter), headless: false };
     let app = App::new(&gfx, settings);
     let egui = egui_winit::State::new(
         app.ctx.clone(),
@@ -337,7 +340,7 @@ fn screenshot(settings: Settings, args: &Args, path: &str) -> Result<(), String>
     let adapter = gpu::adapter(&instance, None)?;
     let (device, queue) = gpu::device(&adapter)?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let gfx = Gfx { device, queue, format, adapter: gpu::describe(&adapter), discrete: gpu::discrete(&adapter) };
+    let gfx = Gfx { device, queue, format, adapter: gpu::describe(&adapter), discrete: gpu::discrete(&adapter), headless: true };
     eprintln!("subfloor: rendering on {}", gfx.adapter);
     let size = [(args.size.0 * args.scale) as u32, (args.size.1 * args.scale) as u32];
     let texture = gfx.device.create_texture(&wgpu::TextureDescriptor {

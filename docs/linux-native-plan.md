@@ -14,7 +14,10 @@ practice. The Mac app is not affected.
 - **M1 is built:** the SDRplay API loaded at run time, on the RSP's own thread. It has per-model
   controls, IQ blocks tagged with the frequency they were taken at, overload and gain events,
   hot-plug, and a demo fallback with a banner. It is tested against a mock library.
-- **Next is M2:** listening (the receiver chain and PipeWire audio).
+- **M2 is built:** the receiver chain is ported from the Mac app, with SAM, a noise blanker, an
+  auto-notch and FM de-emphasis added. Audio goes out through PipeWire's PulseAudio interface,
+  loaded at run time. The receiver section sits under the display.
+- **Next is M3:** display polish (band plan and bookmark overlays, time marks, widget refinement).
 
 ## 1. Why rewrite, and what "done" looks like
 

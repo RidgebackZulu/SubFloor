@@ -5,7 +5,7 @@ use super::controls::{self, ButtonStyle, KnobSpec, button, fader, knob, lamp, se
 use super::display::{self, span, tune, view};
 use super::{Skin, c32, c32a, freq, rgba};
 use crate::radio::Radio;
-use crate::settings::{Agc, Mode, Settings, Source};
+use crate::settings::{Agc, Mode, RxAgc, Settings, Source};
 use egui::{Align2, Id, Rect, Sense, Ui, pos2, vec2};
 use sf_dsp::analyzer::FFT_SIZES;
 use sf_dsp::rsp;
@@ -64,13 +64,13 @@ pub fn top(ui: &mut Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &R
     // The mode keys.
     let mut x = vfd.left();
     for m in Mode::ALL {
-        let r = Rect::from_min_size(pos2(x, vfd.bottom() + 14.0), vec2(72.0, 34.0));
+        let r = Rect::from_min_size(pos2(x, vfd.bottom() + 14.0), vec2(62.0, 34.0));
         if button(ui, skin, Id::unique(("mode", m.label())), r, m.label(), s.mode == m, ButtonStyle::Led).clicked() && s.mode != m {
             s.mode = m;
             s.bandwidth_hz = m.default_bandwidth();
             *changed = true;
         }
-        x += 80.4;
+        x += (vfd.width() - 62.0) / (Mode::ALL.len() - 1) as f32;
     }
 
     // The S-meter.
@@ -644,6 +644,170 @@ fn short_map(label: &str) -> &str {
     }
 }
 
+// MARK: The receiver section, under the display
+
+pub const RX_H: f32 = 112.0;
+
+pub fn receiver(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radio, changed: &mut bool) {
+    faceplate(skin, rect, 31);
+    let top = rect.top() + 16.0;
+    let h = rect.height() - 24.0;
+    let cell_h = h - 8.0;
+    let mut x = rect.left() + 18.0;
+    let gap = 12.0;
+    let knob_w = 92.0;
+    let col_w = 72.0;
+    // A group: an engraved frame with its title, `w` wide.
+    let group = |ui: &Ui, skin: &mut Skin, x: &mut f32, w: f32, title: &str| -> Rect {
+        let r = Rect::from_min_size(pos2(*x, top), vec2(w, h));
+        section(ui, skin, r, title);
+        *x += w + gap;
+        r
+    };
+    let cell = |g: Rect, dx: f32, w: f32| Rect::from_min_size(pos2(g.left() + dx, g.top() + 6.0), vec2(w, cell_h));
+    let column = |g: Rect, dx: f32, i: usize, n: usize| {
+        let bh = ((cell_h - 10.0 - (n as f32 - 1.0) * 5.0) / n as f32).min(26.0);
+        Rect::from_min_size(pos2(g.left() + dx + 4.0, g.top() + 14.0 + i as f32 * (bh + 5.0)), vec2(col_w - 12.0, bh))
+    };
+
+    // Audio: AF gain and mute.
+    let g = group(ui, skin, &mut x, knob_w + col_w + 8.0, "AUDIO");
+    let mut vol = s.volume;
+    if knob(ui, skin, Id::unique("af"), cell(g, 4.0, knob_w), &mut vol, KnobSpec::linear(0.0, 1.0, 0.6, 0.0), "AF GAIN", |v| {
+        if v <= 0.0 { "off".into() } else { format!("{:.0} dB", (v - 1.0) * 40.0) }
+    })
+    .changed()
+    {
+        s.volume = vol;
+        *changed = true;
+    }
+    if button(ui, skin, Id::unique("mute"), column(g, knob_w + 4.0, 0, 2), "MUTE", s.mute, ButtonStyle::Led).clicked() {
+        s.mute = !s.mute;
+        *changed = true;
+    }
+    let audio = radio.listener.audio_status();
+    let ok = audio.error.is_none() && audio.playing;
+    let lc = column(g, knob_w + 4.0, 1, 2).left_center() + vec2(8.0, 0.0);
+    lamp(skin, lc, 4.0, if ok { 1.0 } else { 0.8 }, if ok { skin.pal.green } else { skin.pal.red });
+    skin.silk(ui.painter(), lc + vec2(9.0, 0.0), Align2::LEFT_CENTER, if ok { "OUT" } else { "NO OUT" }, 7.5, skin.dim());
+
+    // Squelch: threshold, on/off and an "open" lamp.
+    let g = group(ui, skin, &mut x, knob_w + col_w + 8.0, "SQUELCH");
+    let mut sq = s.squelch_db;
+    if knob(ui, skin, Id::unique("sql"), cell(g, 4.0, knob_w), &mut sq, KnobSpec::linear(-140.0, -20.0, -90.0, 1.0), "LEVEL", |v| {
+        format!("{v:.0} dB")
+    })
+    .changed()
+    {
+        s.squelch_db = sq;
+        s.squelch_on = true;
+        *changed = true;
+    }
+    if button(ui, skin, Id::unique("sqlon"), column(g, knob_w + 4.0, 0, 2), "SQL", s.squelch_on, ButtonStyle::Led).clicked() {
+        s.squelch_on = !s.squelch_on;
+        *changed = true;
+    }
+    let open = radio.listener.squelch_open.load(std::sync::atomic::Ordering::Relaxed);
+    let lc = column(g, knob_w + 4.0, 1, 2).left_center() + vec2(8.0, 0.0);
+    lamp(skin, lc, 4.0, if open { 1.0 } else { 0.0 }, skin.pal.green);
+    skin.silk(ui.painter(), lc + vec2(9.0, 0.0), Align2::LEFT_CENTER, "OPEN", 7.5, skin.dim());
+
+    // The receiver's AGC: four keys in a 2 × 2 block.
+    let g = group(ui, skin, &mut x, 2.0 * col_w + 4.0, "AGC");
+    for (i, a) in RxAgc::ALL.into_iter().enumerate() {
+        let r = column(g, (i % 2) as f32 * (col_w - 4.0), i / 2, 2);
+        if button(ui, skin, Id::unique(("rxagc", i)), r, a.label(), s.rx_agc == a, ButtonStyle::Led).clicked() && s.rx_agc != a {
+            s.rx_agc = a;
+            *changed = true;
+        }
+    }
+
+    // Noise: blanker, reduction, notch.
+    let g = group(ui, skin, &mut x, col_w + 2.0 * knob_w + 8.0, "NOISE");
+    for (i, (name, on)) in [("NB", s.nb_on), ("NR", s.nr_on), ("NOTCH", s.notch)].into_iter().enumerate() {
+        if button(ui, skin, Id::unique(("noise", i)), column(g, 0.0, i, 3), name, on, ButtonStyle::Led).clicked() {
+            match i {
+                0 => s.nb_on = !s.nb_on,
+                1 => s.nr_on = !s.nr_on,
+                _ => s.notch = !s.notch,
+            }
+            *changed = true;
+        }
+    }
+    let mut nb = s.nb_level;
+    if knob(ui, skin, Id::unique("nblevel"), cell(g, col_w, knob_w), &mut nb, KnobSpec::linear(0.0, 1.0, 0.5, 0.05), "BLANKER", |v| {
+        format!("{:.0} %", v * 100.0)
+    })
+    .changed()
+    {
+        s.nb_level = nb;
+        s.nb_on = true;
+        *changed = true;
+    }
+    let mut nr = s.nr_strength;
+    if knob(
+        ui,
+        skin,
+        Id::unique("nrlevel"),
+        cell(g, col_w + knob_w, knob_w),
+        &mut nr,
+        KnobSpec::linear(0.0, 1.0, 0.5, 0.05),
+        "REDUCTION",
+        |v| {
+            if v < 1.0 / 3.0 {
+                "light".into()
+            } else if v <= 2.0 / 3.0 {
+                "medium".into()
+            } else {
+                "strong".into()
+            }
+        },
+    )
+    .changed()
+    {
+        s.nr_strength = nr;
+        s.nr_on = true;
+        *changed = true;
+    }
+
+    // Mode settings: CW pitch and FM de-emphasis.
+    let g = group(ui, skin, &mut x, knob_w + col_w + 8.0, "MODE");
+    let mut pitch = s.cw_pitch;
+    if knob(
+        ui,
+        skin,
+        Id::unique("pitch"),
+        cell(g, 2.0, knob_w),
+        &mut pitch,
+        KnobSpec::linear(300.0, 1200.0, 700.0, 10.0),
+        "CW PITCH",
+        |v| format!("{v:.0} Hz"),
+    )
+    .changed()
+    {
+        s.cw_pitch = pitch;
+        *changed = true;
+    }
+    // FM de-emphasis: 50 µs in Europe, 75 µs in the Americas.
+    const DEEMPH: [(f64, &str); 3] = [(0.0, "FM FLAT"), (50.0, "FM 50µs"), (75.0, "FM 75µs")];
+    for (i, (us, name)) in DEEMPH.into_iter().enumerate() {
+        if button(
+            ui,
+            skin,
+            Id::unique(("deemph", i)),
+            column(g, knob_w + 4.0, i, 3),
+            name,
+            (s.deemphasis_us - us).abs() < 1.0,
+            ButtonStyle::Led,
+        )
+        .clicked()
+        {
+            s.deemphasis_us = us;
+            *changed = true;
+        }
+    }
+}
+
 // MARK: The status strip
 
 /// The status strip. Its STATS and KEYS labels are buttons (a MacBook has no F12 or F1).
@@ -665,8 +829,14 @@ pub fn status(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Ra
         (Source::Rsp, _) => "DEMO BAND (NO RSP)".into(),
         (Source::Demo, _) => "DEMO BAND".into(),
     };
+    let audio = radio.listener.audio_status();
+    let audio_text = match &audio.error {
+        Some(e) => format!("AUDIO: {e}"),
+        None if audio.playing => format!("AUDIO {:.0} ms", audio.buffered_ms),
+        None => "AUDIO: starting".into(),
+    };
     let left = format!(
-        "{source}  ·  {}  ·  {:.2} MS/s  ·  FFT {}  ·  {:.0} FFT/s  ·  {} rows/s",
+        "{source}  ·  {}  ·  {:.2} MS/s  ·  FFT {}  ·  {:.0} FFT/s  ·  {} rows/s  ·  {audio_text}",
         if s.running { "RUNNING" } else { "STOPPED" },
         st.samples_per_s / 1e6,
         s.fft_size,

@@ -1,0 +1,258 @@
+//! Audio out. SubFloor plays through the PulseAudio interface, which PipeWire provides on Omarchy
+//! (pipewire-pulse): libpulse-simple is loaded at run time, so the build needs no audio headers
+//! and a machine without it still runs (silently, saying why). The stream is named "SubFloor", so
+//! it can be found and routed in the mixer (to WSJT-X or fldigi, say).
+//!
+//! The receiver pushes audio in bursts (one per IQ block); a playback thread writes it out in 10 ms
+//! pieces at the sound card's pace. A jitter buffer between them absorbs the bursts and the drift
+//! between the radio's clock and the sound card's.
+
+use std::collections::VecDeque;
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub const RATE: u32 = 48_000;
+/// One write: 10 ms.
+const CHUNK: usize = 480;
+/// Audio to gather before (re)starting: 60 ms.
+const PREBUFFER: usize = 2_880;
+/// More than this queued (a stall, or clock drift over hours) is cut back to TRIM_TO.
+const OVERFULL: usize = 14_400;
+const TRIM_TO: usize = 3_840;
+
+#[repr(C)]
+struct SampleSpec {
+    format: c_int,
+    rate: u32,
+    channels: u8,
+}
+
+#[repr(C)]
+struct BufferAttr {
+    maxlength: u32,
+    tlength: u32,
+    prebuf: u32,
+    minreq: u32,
+    fragsize: u32,
+}
+
+const PA_STREAM_PLAYBACK: c_int = 1;
+const PA_SAMPLE_FLOAT32LE: c_int = 5;
+
+type NewFn = unsafe extern "C" fn(
+    *const c_char,
+    *const c_char,
+    c_int,
+    *const c_char,
+    *const c_char,
+    *const SampleSpec,
+    *const c_void,
+    *const BufferAttr,
+    *mut c_int,
+) -> *mut c_void;
+type WriteFn = unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_int) -> c_int;
+type FreeFn = unsafe extern "C" fn(*mut c_void);
+type StrErrorFn = unsafe extern "C" fn(c_int) -> *const c_char;
+
+struct Pulse {
+    _simple: libloading::Library,
+    _pulse: Option<libloading::Library>,
+    new: NewFn,
+    write: WriteFn,
+    free: FreeFn,
+    strerror: Option<StrErrorFn>,
+}
+
+impl Pulse {
+    fn load() -> Result<Self, String> {
+        // SAFETY: loading libpulse runs its initialisers, which are benign.
+        let simple = unsafe { libloading::Library::new("libpulse-simple.so.0") }
+            .map_err(|e| format!("no PulseAudio/PipeWire client library ({e}); install libpulse"))?;
+        let pulse = unsafe { libloading::Library::new("libpulse.so.0") }.ok();
+        unsafe {
+            let new = *simple.get::<NewFn>(b"pa_simple_new\0").map_err(|e| e.to_string())?;
+            let write = *simple.get::<WriteFn>(b"pa_simple_write\0").map_err(|e| e.to_string())?;
+            let free = *simple.get::<FreeFn>(b"pa_simple_free\0").map_err(|e| e.to_string())?;
+            let strerror = pulse.as_ref().and_then(|p| p.get::<StrErrorFn>(b"pa_strerror\0").ok().map(|s| *s));
+            Ok(Self { _simple: simple, _pulse: pulse, new, write, free, strerror })
+        }
+    }
+
+    fn describe(&self, err: c_int) -> String {
+        match self.strerror {
+            Some(f) => {
+                let p = unsafe { f(err) };
+                if p.is_null() { format!("error {err}") } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() }
+            }
+            None => format!("error {err}"),
+        }
+    }
+}
+
+/// What the panel shows about the audio.
+#[derive(Clone, Debug, Default)]
+pub struct AudioStatus {
+    pub playing: bool,
+    pub error: Option<String>,
+    pub underruns: u64,
+    /// Audio queued, ms.
+    pub buffered_ms: f32,
+}
+
+struct Shared {
+    queue: Mutex<VecDeque<f32>>,
+    quit: AtomicBool,
+    playing: AtomicBool,
+    error: Mutex<Option<String>>,
+    underruns: AtomicU64,
+    volume: AtomicU32,
+}
+
+/// The audio output. Dropping it stops playback.
+pub struct AudioOut {
+    shared: Arc<Shared>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl AudioOut {
+    /// Starts the playback thread. With `enabled` false (tests, headless runs) audio is accepted
+    /// and thrown away.
+    pub fn start(enabled: bool) -> Self {
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(VecDeque::with_capacity(OVERFULL * 2)),
+            quit: AtomicBool::new(false),
+            playing: AtomicBool::new(false),
+            error: Mutex::new(None),
+            underruns: AtomicU64::new(0),
+            volume: AtomicU32::new(0.5f32.to_bits()),
+        });
+        let thread = enabled.then(|| {
+            let s = shared.clone();
+            std::thread::Builder::new().name("sf-audio".into()).spawn(move || run(s)).expect("audio thread")
+        });
+        if !enabled {
+            *shared.error.lock().unwrap() = Some("audio off".into());
+        }
+        Self { shared, thread }
+    }
+
+    /// Volume 0–1 (applied as the audio is queued).
+    pub fn set_volume(&self, v: f32) {
+        self.shared.volume.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Queues 48 kHz mono audio.
+    pub fn push(&self, audio: &[f32]) {
+        if self.thread.is_none() {
+            return;
+        }
+        // A perceptual curve: the knob's middle is about −20 dB.
+        let v = f32::from_bits(self.shared.volume.load(Ordering::Relaxed));
+        let gain = if v <= 0.0 { 0.0 } else { 10f32.powf((v - 1.0) * 2.0) };
+        let mut q = self.shared.queue.lock().unwrap();
+        q.extend(audio.iter().map(|x| (x * gain).clamp(-1.0, 1.0)));
+        if q.len() > OVERFULL {
+            let excess = q.len() - TRIM_TO;
+            q.drain(..excess);
+        }
+    }
+
+    pub fn status(&self) -> AudioStatus {
+        AudioStatus {
+            playing: self.shared.playing.load(Ordering::Relaxed),
+            error: self.shared.error.lock().unwrap().clone(),
+            underruns: self.shared.underruns.load(Ordering::Relaxed),
+            buffered_ms: self.shared.queue.lock().unwrap().len() as f32 / RATE as f32 * 1000.0,
+        }
+    }
+}
+
+impl Drop for AudioOut {
+    fn drop(&mut self) {
+        self.shared.quit.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn run(s: Arc<Shared>) {
+    let pulse = match Pulse::load() {
+        Ok(p) => p,
+        Err(e) => {
+            *s.error.lock().unwrap() = Some(e);
+            return;
+        }
+    };
+    let app = CString::new("SubFloor").unwrap();
+    let stream = CString::new("Receiver").unwrap();
+    let spec = SampleSpec { format: PA_SAMPLE_FLOAT32LE, rate: RATE, channels: 1 };
+    // 40 ms in the server: low enough to feel immediate when tuning.
+    let attr = BufferAttr {
+        maxlength: u32::MAX,
+        tlength: (RATE as usize * 4 / 100 * 4) as u32,
+        prebuf: u32::MAX,
+        minreq: u32::MAX,
+        fragsize: u32::MAX,
+    };
+    let mut chunk = [0f32; CHUNK];
+    while !s.quit.load(Ordering::Relaxed) {
+        let mut err: c_int = 0;
+        let handle = unsafe {
+            (pulse.new)(
+                std::ptr::null(),
+                app.as_ptr(),
+                PA_STREAM_PLAYBACK,
+                std::ptr::null(),
+                stream.as_ptr(),
+                &spec,
+                std::ptr::null(),
+                &attr,
+                &mut err,
+            )
+        };
+        if handle.is_null() {
+            *s.error.lock().unwrap() = Some(format!("no sound server ({})", pulse.describe(err)));
+            s.playing.store(false, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_secs(2));
+            continue;
+        }
+        *s.error.lock().unwrap() = None;
+        s.playing.store(true, Ordering::Relaxed);
+        let mut primed = false;
+        while !s.quit.load(Ordering::Relaxed) {
+            {
+                let mut q = s.queue.lock().unwrap();
+                if !primed && q.len() >= PREBUFFER {
+                    primed = true;
+                }
+                if primed && q.len() >= CHUNK {
+                    for v in chunk.iter_mut() {
+                        *v = q.pop_front().unwrap_or(0.0);
+                    }
+                } else {
+                    if primed {
+                        // Ran dry: play what there is, then wait for a fresh prebuffer.
+                        s.underruns.fetch_add(1, Ordering::Relaxed);
+                        primed = false;
+                    }
+                    let n = q.len().min(CHUNK);
+                    for (i, v) in chunk.iter_mut().enumerate() {
+                        *v = if i < n && primed { q.pop_front().unwrap_or(0.0) } else { 0.0 };
+                    }
+                }
+            }
+            // Blocks until the server has room: this paces the loop to the sound card.
+            let mut werr: c_int = 0;
+            let ok = unsafe { (pulse.write)(handle, chunk.as_ptr() as *const c_void, CHUNK * 4, &mut werr) };
+            if ok < 0 {
+                *s.error.lock().unwrap() = Some(format!("sound server went away ({})", pulse.describe(werr)));
+                break;
+            }
+        }
+        s.playing.store(false, Ordering::Relaxed);
+        unsafe { (pulse.free)(handle) };
+    }
+}

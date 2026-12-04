@@ -1,0 +1,9 @@
+[package]
+name = "sf-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Audio out through PulseAudio or PipeWire (libpulse-simple, loaded at run time)"
+
+[dependencies]
+libloading.workspace = true

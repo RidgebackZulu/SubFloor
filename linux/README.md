@@ -4,8 +4,7 @@ The ground-up Linux version of SubFloor: Rust, drawn entirely on the GPU (Vulkan
 native Wayland window made for Omarchy. The plan and its milestones are in
 [docs/linux-native-plan.md](../docs/linux-native-plan.md).
 
-**Milestones M0 and M1 are done: the display, the front panel and the RSP.** Audio (the
-receiver chain) arrives in M2. Without an RSP, a built-in demo band stands in: a realistic slice of
+**Milestones M0–M2 are done: the display, the front panel, the RSP, and listening.** Without an RSP, a built-in demo band stands in: a realistic slice of
 9–19 MHz HF, generated as IQ.
 
 ## Install on Omarchy
@@ -92,6 +91,31 @@ API installed. Install the API with `scripts/linux/install.sh --with-sdrplay`.
 
 Bias-T puts DC on the antenna socket. Turn it on only for an antenna or preamp that needs it.
 
+## Listening
+
+Audio comes from the receiver chain, a port of the Mac app's with additions:
+
+- **The chain:** noise blanker → frequency shift → decimating filters → channel filter →
+  demodulator → audio filter → 48 kHz → notch → noise reduction → AGC → squelch.
+- **Modes:** AM, synchronous AM (SAM, which holds up under selective fading), NFM, WFM (with 50 or
+  75 µs de-emphasis), USB, LSB and CW (at the CW pitch).
+- **Noise:** an impulse blanker on the IQ, the Mac app's spectral noise reduction (MMSE-LSA), and an
+  automatic notch for carriers and heterodynes.
+
+The **receiver section** under the display has these controls:
+
+- **AUDIO:** AF gain and mute.
+- **SQUELCH:** the threshold level, an on/off switch and an open lamp.
+- **AGC:** off, fast, medium or slow.
+- **NOISE:** the blanker and noise-reduction levels, and the notch.
+- **MODE:** CW pitch and FM de-emphasis.
+
+The S-meter reads the channel power.
+
+Audio plays through PipeWire (its PulseAudio interface, loaded when SubFloor starts) as a stream
+named **SubFloor**. Find it in the mixer to route it, for example into WSJT-X. The OUT lamp and the
+status strip show whether audio is playing and how much is buffered.
+
 ## Using it
 
 | | |
@@ -104,7 +128,7 @@ Bias-T puts DC on the antenna socket. Turn it on only for an antenna or preamp t
 | Double-click | whole span |
 | Knobs | drag up/down (Shift: fine), wheel, double-click to reset |
 | Frequency digits | wheel or drag a digit; click to type (`14.074`, `7074k`, `+5k`) |
-| Keys | Space run/stop · ←/→ step · ↑/↓ ten steps · , and . half a span · F frequency · M mode · [ ] bandwidth · Z/X/0 zoom · P peak · V persistence · A auto levels · I stats · ? keys |
+| Keys | Space run/stop · ←/→ step · ↑/↓ ten steps · , and . half a span · F frequency · M mode · [ ] bandwidth · −/= volume · U mute · Q squelch · N noise reduction · Z/X/0 zoom · P peak · V persistence · A auto levels · I stats · ? keys |
 | Status strip | click **STATS** or **KEYS** (no function keys needed on a MacBook) |
 
 Settings are saved in `~/.config/subfloor/native.toml`.
@@ -113,6 +137,8 @@ Settings are saved in `~/.config/subfloor/native.toml`.
 
 - `SUBFLOOR_GPU=low` uses the integrated GPU instead of the discrete one.
 - `SUBFLOOR_THEME_DIR` points to a theme folder other than Omarchy's current one.
+- `SUBFLOOR_MUTE=1` runs without audio.
+- `SUBFLOOR_AUDIO_WAV=file.wav` also writes the audio to a file.
 
 ## Development
 
@@ -125,7 +151,9 @@ cargo run --release -- --screenshot shot.png --seconds 6 --event 2:click:640,330
 
 The crates:
 
-- `sf-dsp`: the demo band, the RSP's tables and the spectrum analyzer.
+- `sf-dsp`: the demo band, the RSP's tables, the spectrum analyzer and the receiver (`rx/`).
+- `sf-audio`: audio out through libpulse-simple, loaded when SubFloor starts, with a jitter
+  buffer.
 - `sf-sdrplay`: the SDRplay API, loaded when the app starts, and the RSP's own thread. Its
   declarations are checked against the installed header, and it is tested end to end against a
   mock library (`tests/mock_sdrplay.c`). `SUBFLOOR_SDRPLAY_LIB` points SubFloor at another copy of

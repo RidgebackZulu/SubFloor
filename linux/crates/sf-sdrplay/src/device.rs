@@ -141,7 +141,7 @@ impl Stream {
         let n = buf.len() as u64;
         let start = self.sample_count.fetch_add(n, Ordering::Relaxed);
         let block = IqBlock {
-            samples: std::mem::take(buf),
+            samples: Arc::new(std::mem::take(buf)),
             center_hz: self.center.get(),
             rate_hz: rate,
             t0: start as f64 / rate,

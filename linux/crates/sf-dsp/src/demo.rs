@@ -909,7 +909,7 @@ impl DemoBand {
                 o.im = o.im.clamp(-1.0, 1.0);
             }
         }
-        IqBlock { samples: out, center_hz: center, rate_hz: rate, t0, overload, stream: 0 }
+        IqBlock { samples: std::sync::Arc::new(out), center_hz: center, rate_hz: rate, t0, overload, stream: 0 }
     }
 }
 

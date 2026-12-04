@@ -7,6 +7,7 @@ use std::path::PathBuf;
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     Am,
+    Sam,
     Nfm,
     Wfm,
     Usb,
@@ -15,10 +16,11 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub const ALL: [Mode; 6] = [Mode::Am, Mode::Nfm, Mode::Wfm, Mode::Usb, Mode::Lsb, Mode::Cw];
+    pub const ALL: [Mode; 7] = [Mode::Am, Mode::Sam, Mode::Nfm, Mode::Wfm, Mode::Usb, Mode::Lsb, Mode::Cw];
     pub fn label(self) -> &'static str {
         match self {
             Mode::Am => "AM",
+            Mode::Sam => "SAM",
             Mode::Nfm => "NFM",
             Mode::Wfm => "WFM",
             Mode::Usb => "USB",
@@ -28,7 +30,7 @@ impl Mode {
     }
     pub fn default_bandwidth(self) -> f64 {
         match self {
-            Mode::Am => 8_000.0,
+            Mode::Am | Mode::Sam => 8_000.0,
             Mode::Nfm => 12_500.0,
             Mode::Wfm => 180_000.0,
             Mode::Usb | Mode::Lsb => 2_700.0,
@@ -37,7 +39,7 @@ impl Mode {
     }
     pub fn bandwidth_range(self) -> (f64, f64) {
         match self {
-            Mode::Am => (1_000.0, 20_000.0),
+            Mode::Am | Mode::Sam => (1_000.0, 20_000.0),
             Mode::Nfm => (3_000.0, 40_000.0),
             Mode::Wfm => (50_000.0, 250_000.0),
             Mode::Usb | Mode::Lsb => (500.0, 6_000.0),
@@ -45,11 +47,56 @@ impl Mode {
         }
     }
     /// The passband relative to the VFO, Hz.
+    /// The receiver's mode.
+    pub fn rx(self) -> sf_dsp::rx::Mode {
+        use sf_dsp::rx::Mode as R;
+        match self {
+            Mode::Am => R::Am,
+            Mode::Sam => R::Sam,
+            Mode::Nfm => R::Nfm,
+            Mode::Wfm => R::Wfm,
+            Mode::Usb => R::Usb,
+            Mode::Lsb => R::Lsb,
+            Mode::Cw => R::Cw,
+        }
+    }
+
     pub fn passband(self, bw: f64) -> (f64, f64) {
         match self {
             Mode::Usb => (100.0, 100.0 + bw),
             Mode::Lsb => (-100.0 - bw, -100.0),
             _ => (-bw / 2.0, bw / 2.0),
+        }
+    }
+}
+
+/// The receiver's audio AGC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RxAgc {
+    Off,
+    Fast,
+    Medium,
+    Slow,
+}
+
+impl RxAgc {
+    pub const ALL: [RxAgc; 4] = [RxAgc::Off, RxAgc::Fast, RxAgc::Medium, RxAgc::Slow];
+    pub fn label(self) -> &'static str {
+        match self {
+            RxAgc::Off => "OFF",
+            RxAgc::Fast => "FAST",
+            RxAgc::Medium => "MED",
+            RxAgc::Slow => "SLOW",
+        }
+    }
+    pub fn dsp(self) -> sf_dsp::rx::agc::AgcSpeed {
+        use sf_dsp::rx::agc::AgcSpeed as A;
+        match self {
+            RxAgc::Off => A::Off,
+            RxAgc::Fast => A::Fast,
+            RxAgc::Medium => A::Medium,
+            RxAgc::Slow => A::Slow,
         }
     }
 }
@@ -102,6 +149,22 @@ pub struct Settings {
     pub hdr: bool,
     pub dc_correction: bool,
     pub iq_correction: bool,
+    // The receiver.
+    /// AF gain, 0–1.
+    pub volume: f64,
+    pub mute: bool,
+    pub squelch_on: bool,
+    /// Squelch threshold: channel power, dBFS.
+    pub squelch_db: f64,
+    pub rx_agc: RxAgc,
+    pub nb_on: bool,
+    pub nb_level: f64,
+    pub nr_on: bool,
+    pub nr_strength: f64,
+    pub notch: bool,
+    pub cw_pitch: f64,
+    /// FM de-emphasis, µs (0: none): 50 in Europe, 75 in the Americas.
+    pub deemphasis_us: f64,
     // The display.
     pub fft_size: usize,
     pub window: String,
@@ -149,6 +212,18 @@ impl Default for Settings {
             hdr: false,
             dc_correction: true,
             iq_correction: true,
+            volume: 0.6,
+            mute: false,
+            squelch_on: false,
+            squelch_db: -90.0,
+            rx_agc: RxAgc::Medium,
+            nb_on: false,
+            nb_level: 0.5,
+            nr_on: false,
+            nr_strength: 0.5,
+            notch: false,
+            cw_pitch: 700.0,
+            deemphasis_us: 50.0,
             fft_size: 65_536,
             window: "B-HARRIS".into(),
             averaging: 0.55,

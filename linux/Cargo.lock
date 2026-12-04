@@ -2240,10 +2240,18 @@ dependencies = [
  "png",
  "pollster",
  "serde",
+ "sf-audio",
  "sf-dsp",
  "sf-gfx",
  "sf-sdrplay",
  "toml",
+]
+
+[[package]]
+name = "sf-audio"
+version = "0.1.0"
+dependencies = [
+ "libloading 0.9.1",
 ]
 
 [[package]]

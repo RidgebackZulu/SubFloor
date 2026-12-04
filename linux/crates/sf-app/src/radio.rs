@@ -1,6 +1,7 @@
 //! The radio as the panel sees it: the source (the RSP, with the demo band standing in while it is
 //! unavailable), the analyzer, the tuning, and the latest spectrum.
 
+use crate::listen::{ListenConfig, Listener};
 use crate::settings::{Agc, Settings, Source};
 use sf_dsp::analyzer::{self, AnalyzerConfig, AnalyzerControl, SpectrumFrame};
 use sf_dsp::demo::{self, DemoControl};
@@ -14,6 +15,7 @@ use std::time::Instant;
 
 pub struct Radio {
     demo: Arc<DemoControl>,
+    pub listener: Listener,
     iq_tx: SyncSender<IqBlock>,
     rsp: Option<Rsp>,
     /// The last configuration sent to the RSP, and when.
@@ -57,14 +59,20 @@ pub struct Stats {
 }
 
 impl Radio {
-    pub fn new(settings: &Settings) -> Self {
+    /// `headless`: no audio (screenshots, tests).
+    pub fn new(settings: &Settings, headless: bool) -> Self {
         let demo = DemoControl::new(settings.center_hz, settings.sample_rate / settings.decimation as f64);
         let analyzer = AnalyzerControl::new(analyzer_config(settings));
         let (iq_tx, iq_rx) = sync_channel::<IqBlock>(64);
         let (frame_tx, frame_rx) = sync_channel::<SpectrumFrame>(512);
-        let threads = vec![demo::spawn(demo.clone(), iq_tx.clone()), analyzer::spawn(analyzer.clone(), iq_rx, frame_tx)];
+        // The analyzer hands each block of the active source to the receiver.
+        let (rx_tx, rx_rx) = sync_channel::<IqBlock>(32);
+        let play = std::env::var("SUBFLOOR_MUTE").is_err() && !headless;
+        let listener = Listener::spawn(ListenConfig::from(settings), rx_rx, play);
+        let threads = vec![demo::spawn(demo.clone(), iq_tx.clone()), analyzer::spawn(analyzer.clone(), iq_rx, frame_tx, Some(rx_tx))];
         let mut radio = Self {
             demo,
+            listener,
             iq_tx,
             rsp: None,
             rsp_sent: None,
@@ -99,6 +107,7 @@ impl Radio {
         self.demo.if_bandwidth_hz.set((s.if_bandwidth_khz as f64 * 1e3).min(rate));
         self.demo.gain_db.set(self.gain_db(s));
         self.analyzer.set(analyzer_config(s));
+        self.listener.set(ListenConfig::from(s));
         match s.source {
             Source::Rsp => {
                 let config = rsp_config(s);
@@ -219,15 +228,10 @@ impl Radio {
         self.update_stats();
     }
 
-    /// The strongest bin in the passband, as the S-meter's reading.
-    fn measure_level(&mut self, f: &SpectrumFrame, s: &Settings) {
-        let (lo, hi) = s.mode.passband(s.bandwidth_hz);
-        let i0 = ((s.vfo_hz + lo - f.start_hz()) / f.bin_hz()).floor().max(0.0) as usize;
-        let i1 = (((s.vfo_hz + hi - f.start_hz()) / f.bin_hz()).ceil().max(0.0) as usize).min(f.bins.len());
-        // Total power in the passband, not the strongest bin, so wide and narrow signals compare.
-        let power: f64 = f.bins.get(i0..i1).unwrap_or(&[]).iter().map(|&db| 10f64.powf(db as f64 / 10.0)).sum();
-        let db = if power > 0.0 { (10.0 * power.log10()) as f32 } else { -140.0 };
-        // Meter ballistics: fast attack, slower release.
+    /// The S-meter: the receiver's channel power, with meter ballistics.
+    fn measure_level(&mut self, _f: &SpectrumFrame, _s: &Settings) {
+        let db = self.listener.signal_db.get() as f32;
+        // Fast attack, slower release.
         let k = if db > self.level_db { 0.6 } else { 0.12 };
         self.level_db += (db - self.level_db) * k;
         if self.level_db > self.level_peak_db || self.level_peak_t.elapsed().as_secs_f32() > 1.5 {
