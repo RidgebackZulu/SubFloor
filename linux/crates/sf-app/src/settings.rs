@@ -102,6 +102,32 @@ impl RxAgc {
     }
 }
 
+/// The side panel's tabs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SideTab {
+    #[default]
+    Radio,
+    Display,
+    List,
+    Rec,
+    Decode,
+}
+
+impl SideTab {
+    pub const ALL: [SideTab; 5] = [Self::Radio, Self::Display, Self::List, Self::Rec, Self::Decode];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Radio => "RADIO",
+            Self::Display => "DISPLAY",
+            Self::List => "LIST",
+            Self::Rec => "REC",
+            Self::Decode => "DECODE",
+        }
+    }
+}
+
 /// Where the IQ comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -209,6 +235,8 @@ pub struct Settings {
     pub auto_timing: AutoTiming,
     /// The digital-mode decoder (None: off).
     pub decoder: Option<sf_modem::ModeId>,
+    /// The side panel's open tab.
+    pub side_tab: SideTab,
 }
 
 impl Default for Settings {
@@ -280,6 +308,7 @@ impl Default for Settings {
             auto_record: false,
             auto_timing: AutoTiming::default(),
             decoder: None,
+            side_tab: SideTab::Radio,
         }
     }
 }

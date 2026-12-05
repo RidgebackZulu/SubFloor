@@ -117,18 +117,31 @@ Audio plays through PipeWire (its PulseAudio interface, loaded when SubFloor sta
 named **SubFloor**. Find it in the mixer to route it, for example into WSJT-X. The OUT lamp and the
 status strip show whether audio is playing and how much is buffered.
 
+## The side panel
+
+The panel right of the display has five tabs. A lamp on a tab shows it has something going on.
+
+| Tab | What it holds | Key |
+| --- | --- | --- |
+| **RADIO** | The RSP's front end (LNA, IF gain, hardware AGC, PPM, Bias-T, notches, antenna), sampling, and a DEVICE readout of input rate, gain and overload. Its lamp lights red on overload. | |
+| **DISPLAY** | FFT size, window, colours, speed, averaging, levels, the zoom, and the overlays: band plan, flags, time marks, ITU region and colour depth. | |
+| **LIST** | The bookmarks, by group. | K |
+| **REC** | Recording, its formats and timing, and the recordings. Its lamp is red while recording, yellow while AUTO waits. | O |
+| **DECODE** | The digital-mode decoder and what it has decoded. Its lamp is green while it runs. | D |
+
+Pressing K, O or D again goes back to the tab you were on. The open tab is remembered.
+
 ## The display's overlays
 
-Four switches at the top right of the spectrum turn them on and off: **BANDS**, **FLAGS**, **UTC** and
-**LIST**.
+Three switches at the top right of the spectrum turn them on and off: **BANDS**, **FLAGS** and
+**UTC**. The DISPLAY tab has the same switches, with the band plan's region and the colour depth.
 
 - **The band plan** runs along the bottom of the spectrum:
   - It covers amateur bands, shortwave and FM broadcast, aviation, marine, CB and more.
   - Zoom in on an amateur band to see its CW · DATA and PHONE parts.
   - Click a band to go there. SubFloor zooms to it and, if you were elsewhere, tunes its middle in
     its usual mode.
-  - The ITU region comes from your time zone. Set `band_region = 1`, `2` or `3` in native.toml to
-    choose it yourself.
+  - The ITU region comes from your time zone. Choose it yourself under REGION on the DISPLAY tab.
   - To edit the plan, copy it out and change it there; your copy then replaces the built-in plan:
 
     ```bash
@@ -137,7 +150,8 @@ Four switches at the top right of the spectrum turn them on and off: **BANDS**, 
 
 - **Bookmarks** are flags on the spectrum. Click a flag to tune it; hover over it to see its notes.
   - **B** bookmarks the frequency you're tuned to and opens it, so you can rename it.
-  - **K** opens the list, where you can search, tune, edit the name, group and notes, or delete.
+  - The **LIST** tab (**K**) shows them by group. Search them, click one to tune it, double-click or
+    **EDIT** to change its name, group and notes, or delete it. Click a group's heading to fold it.
   - They're kept in `~/.config/subfloor/bookmarks.json`, the same file and format the earlier Linux
     port and the Mac app use, so existing bookmarks appear as they are.
 - **UTC time marks** run down the left of the waterfall. Hovering over the waterfall shows when that
@@ -145,14 +159,15 @@ Four switches at the top right of the spectrum turn them on and off: **BANDS**, 
 - **Zooming** eases into place. Panning stays instant.
 - **10-bit colour.** If Hyprland shows your monitor in 10 bits (`bitdepth, 10` on its `monitor =`
   line), SubFloor draws in 10 bits too, and STATS says so. Gradients are dithered at whichever depth
-  is in use. Set `color_depth = "8"` or `"10"` in native.toml to choose it yourself.
+  is in use. Choose 8 or 10 bits yourself under DEPTH on the DISPLAY tab; it applies at the next start.
 
 ## Recording
 
-The **RECORD** group under the display has three buttons:
+The **RECORD** group under the display, and CAPTURE on the **REC** tab, have these buttons:
 - **● REC** records the audio.
 - **IQ REC** records the IQ.
 - **AUTO** records the audio whenever the squelch opens.
+- **SAVE IQ** (REC tab only) writes the IQ pre-roll straight to a file.
 
 Recordings start **up to the pre-roll back**, 30 s by default. SubFloor always keeps that much
 history, so a recording can begin before you pressed the button.
@@ -171,22 +186,23 @@ history, so a recording can begin before you pressed the button.
     the next signal and two seconds after the last.
   - It stops after the squelch has been shut for the "stops" time.
   - Retuning or changing the mode ends the recording.
-- **The recordings browser** (**FILES** at the top right of the spectrum, or **O**):
+- **The REC tab** (**O**):
   - It lists every recording, newest first.
   - **▶** plays an audio recording through the speakers, holding the radio's audio meanwhile, with
     a position bar you can click.
   - **▶** on an IQ recording plays it as the source. The display and receiver tune into it, a
     transport bar offers pause, seek, loop and speed, and **■** goes back to the radio as it was.
-  - It also opens the folder and deletes files, with a confirmation.
-  - Its settings hold the formats, the pre-roll, the IQ memory, the auto timing and the folder.
-  - **Save the last N s of IQ** writes the pre-roll straight to a file.
+  - It also changes and opens the folder, and deletes files, with a confirmation.
+  - SETUP holds the formats, the IQ memory, the pre-roll, and the auto timing on knobs.
 - **IQ files from elsewhere play too:** WAV (8-bit unsigned, 16, 24 or float), with the frequency
   read from an `auxi` chunk or an `…_14074000Hz_…` name, and SigMF (`ci16_le`, `cf32_le`, `ci8`,
   `cu8`).
 
 ## Decoders: FT8, WSPR, CW, PSK31
 
-Open the decoder with **DECODE** at the top right of the spectrum, or **D**, and pick a mode.
+Open the **DECODE** tab (**D**) and pick a mode. It shows the dial, a countdown and a bar through
+the slot for FT8 and WSPR, or the signals in the box for CW and PSK31. Under DECODES, filter the
+list, **CLEAR** it, or open the **LOG**.
 
 **What the decoder hears:**
 - It reads its own 12 kHz USB channel covering 300–3300 Hz above the VFO. In CW mode that's above
@@ -227,7 +243,7 @@ itself) comes next.
 | Click a bookmark flag | tune it |
 | Knobs | drag up/down (Shift: fine), wheel, double-click to reset |
 | Frequency digits | wheel or drag a digit; click to type (`14.074`, `7074k`, `+5k`) |
-| Keys | Space run/stop · ←/→ step · ↑/↓ ten steps · , and . half a span · F frequency · M mode · [ ] bandwidth · −/= volume · U mute · Q squelch · N noise reduction · Z/X/0 zoom · P peak · V persistence · A auto levels · B bookmark · K bookmarks · L band plan · T time marks · R record audio · Shift+R record IQ · O recordings · D decoder · I stats · ? keys |
+| Keys | Space run/stop · ←/→ step · ↑/↓ ten steps · , and . half a span · F frequency · M mode · [ ] bandwidth · −/= volume · U mute · Q squelch · N noise reduction · Z/X/0 zoom · P peak · V persistence · A auto levels · B bookmark · K LIST tab · L band plan · T time marks · R record audio · Shift+R record IQ · O REC tab · D DECODE tab · I stats · ? keys |
 | Status strip | click **STATS** or **KEYS** (no function keys needed on a MacBook) |
 
 Settings are saved in `~/.config/subfloor/native.toml`.

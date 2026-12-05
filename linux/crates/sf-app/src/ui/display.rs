@@ -24,12 +24,6 @@ pub struct Overlays<'a> {
     pub row_times: &'a VecDeque<f64>,
     /// Parts of the display under other panels: the pointer there is not the display's.
     pub covered: Vec<Rect>,
-    /// The bookmarks list is open.
-    pub list_open: &'a mut bool,
-    /// The recordings browser is open.
-    pub files_open: &'a mut bool,
-    /// The decoder panel is open.
-    pub decoder_open: &'a mut bool,
 }
 
 /// The band plan strip's height, points.
@@ -492,13 +486,7 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
 
     // Overlay switches, top right.
     let mut x = spec.right() - 8.0;
-    let mut list_open = *ov.list_open;
-    let mut files_open = *ov.files_open;
-    let mut decoder_open = *ov.decoder_open;
-    let pills: [(&str, &mut bool, &str); 6] = [
-        ("DECODE", &mut decoder_open, "the digital-mode decoder (D)"),
-        ("FILES", &mut files_open, "recordings (O)"),
-        ("LIST", &mut list_open, "the bookmarks list (K)"),
+    let pills: [(&str, &mut bool, &str); 3] = [
         ("UTC", &mut s.show_times, "time marks down the waterfall (T)"),
         ("FLAGS", &mut s.show_bookmarks, "bookmark flags"),
         ("BANDS", &mut s.show_bands, "the band plan (L)"),
@@ -509,22 +497,6 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
             *changed = true;
         }
     }
-    // One panel at a time: the one just opened wins.
-    if files_open && !*ov.files_open {
-        list_open = false;
-        decoder_open = false;
-    }
-    if list_open && !*ov.list_open {
-        files_open = false;
-        decoder_open = false;
-    }
-    if decoder_open && !*ov.decoder_open {
-        list_open = false;
-        files_open = false;
-    }
-    *ov.list_open = list_open;
-    *ov.files_open = files_open;
-    *ov.decoder_open = decoder_open;
     if s.view.is_some() {
         let full = span(s);
         painter.text(

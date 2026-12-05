@@ -1,7 +1,7 @@
 //! One SubFloor window: the settings, the radio, the theme, and each frame's layout and drawing.
 
 use crate::radio::Radio;
-use crate::settings::{Mode, Settings};
+use crate::settings::{Mode, Settings, SideTab};
 use crate::theme::Theme;
 use crate::ui::{self, Palette, Skin, c32, c32a, display, panel, rgba};
 use egui::{Align2, Id, Key, Rect, pos2, vec2};
@@ -63,9 +63,8 @@ pub struct App {
     bookmarks: crate::bookmarks::Bookmarks,
     /// When each waterfall row arrived (Unix seconds), the newest last.
     row_times: std::collections::VecDeque<f64>,
-    show_list: bool,
-    show_files: bool,
-    show_decoder: bool,
+    /// The tab K, O or D left, to go back to when pressed again.
+    prev_tab: SideTab,
     /// The radio's tuning while a file plays as the source (restored afterwards, and what is saved).
     stash: Option<Tuning>,
     /// Why a recording could not be played.
@@ -152,9 +151,7 @@ impl App {
             plan: crate::bandplan::BandPlan::load(),
             bookmarks: crate::bookmarks::Bookmarks::load(),
             row_times: std::collections::VecDeque::new(),
-            show_list: false,
-            show_files: false,
-            show_decoder: false,
+            prev_tab: SideTab::Radio,
             stash: None,
             notice: None,
         };
@@ -233,9 +230,7 @@ impl App {
         let theme_name = self.theme.name.clone();
         let fps = self.fps;
         let mut show_help = self.show_help;
-        let mut show_list = self.show_list;
-        let mut show_files = self.show_files;
-        let mut show_decoder = self.show_decoder;
+        let mut prev_tab = self.prev_tab;
         let mut actions: Vec<ui::recordings::Action> = Vec::new();
         let notice = self.notice.clone();
         let plan = &self.plan;
@@ -244,13 +239,13 @@ impl App {
         let full = self.ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
             let mut add_bookmark = false;
-            let mut panels = Panels { help: &mut show_help, list: &mut show_list, files: &mut show_files, decoder: &mut show_decoder };
-            keyboard(&ctx, settings, radio, &mut changed, &mut panels, &mut add_bookmark);
+            keyboard(&ctx, settings, radio, &mut changed, &mut show_help, &mut prev_tab, &mut add_bookmark);
             if add_bookmark {
                 ui::bookmarks::add_here(&ctx, settings, bookmarks, plan);
-                show_list = true;
-                show_files = false;
-                show_decoder = false;
+                if settings.side_tab != SideTab::List {
+                    prev_tab = settings.side_tab;
+                    settings.side_tab = SideTab::List;
+                }
             }
             let screen = ui.max_rect();
             let top = Rect::from_min_size(screen.min, vec2(screen.width(), panel::TOP_H));
@@ -260,41 +255,19 @@ impl App {
             let disp = Rect::from_min_max(pos2(screen.left() + 8.0, top.bottom() + 8.0), pos2(side.left() - 8.0, rx.top() - 6.0));
             panel::receiver(ui, &mut skin, rx, settings, radio, &mut changed);
             panel::top(ui, &mut skin, top, settings, radio, &mut changed);
-            panel::side(ui, &mut skin, side, settings, radio, &mut changed, &mut colormap_changed);
             panel::status(ui, &mut skin, status, settings, radio, &theme_name, fps, &mut show_help);
-            let list_rect = ui::bookmarks::rect(disp);
             let transport_rect = ui::recordings::transport_rect(disp);
             let mut covered = Vec::new();
-            if show_list || show_files || show_decoder {
-                covered.push(list_rect);
-            }
             if radio.playback.is_some() {
                 covered.push(transport_rect);
             }
-            let mut ov = display::Overlays {
-                plan,
-                bookmarks,
-                row_times,
-                covered,
-                list_open: &mut show_list,
-                files_open: &mut show_files,
-                decoder_open: &mut show_decoder,
-            };
+            let mut ov = display::Overlays { plan, bookmarks, row_times, covered };
             out = Some(display::show(ui, &mut skin, disp, settings, radio, &mut ov, &mut changed));
             if radio.playback.is_some() {
                 ui::recordings::transport(ui, &skin, transport_rect, radio, &mut actions);
             }
-            if show_list {
-                ui::bookmarks::panel(ui, &skin, list_rect, settings, bookmarks, plan, &mut show_list, &mut changed);
-            } else if show_decoder {
-                ui::decoder::panel(ui, &skin, list_rect, settings, radio, &mut show_decoder, &mut changed);
-            } else if show_files {
-                ui::recordings::panel(ui, &skin, list_rect, settings, radio, &mut show_files, &mut actions, &mut changed);
-                if let Some(n) = &notice {
-                    let r = Rect::from_min_size(pos2(list_rect.left(), list_rect.bottom() + 4.0), vec2(list_rect.width(), 18.0));
-                    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, n, egui::FontId::proportional(11.0), c32(skin.pal.yellow));
-                }
-            }
+            let extras = ui::side::Extras { bookmarks, plan, notice: notice.as_deref(), actions: &mut actions };
+            ui::side::show(ui, &mut skin, side, settings, radio, extras, &mut changed, &mut colormap_changed);
             if settings.show_perf {
                 perf_overlay(ui, &skin, disp, &perf_lines);
             }
@@ -303,9 +276,7 @@ impl App {
             }
         });
         self.show_help = show_help;
-        self.show_list = show_list;
-        self.show_files = show_files;
-        self.show_decoder = show_decoder;
+        self.prev_tab = prev_tab;
         let out = out.expect("display laid out");
         for a in actions {
             self.act(a);
@@ -533,12 +504,14 @@ impl App {
     }
 }
 
-/// The panels the keyboard opens and closes.
-struct Panels<'a> {
-    help: &'a mut bool,
-    list: &'a mut bool,
-    files: &'a mut bool,
-    decoder: &'a mut bool,
+/// K, O and D open their tab, or go back to the one they left when it is open already.
+fn switch_tab(s: &mut Settings, prev: &mut SideTab, tab: SideTab) {
+    if s.side_tab == tab {
+        s.side_tab = if *prev == tab { SideTab::Radio } else { *prev };
+    } else {
+        *prev = s.side_tab;
+        s.side_tab = tab;
+    }
 }
 
 /// Keys that work anywhere except while typing.
@@ -547,7 +520,8 @@ fn keyboard(
     s: &mut Settings,
     radio: &crate::radio::Radio,
     changed: &mut bool,
-    panels: &mut Panels,
+    help: &mut bool,
+    prev_tab: &mut SideTab,
     add_bookmark: &mut bool,
 ) {
     if ctx.egui_wants_keyboard_input() {
@@ -607,33 +581,16 @@ fn keyboard(
                 });
             }
             Key::F12 | Key::I => s.show_perf = !s.show_perf,
-            Key::F1 | Key::Questionmark | Key::Slash => *panels.help = !*panels.help,
+            Key::F1 | Key::Questionmark | Key::Slash => *help = !*help,
             Key::B => *add_bookmark = true,
-            Key::K => {
-                *panels.list = !*panels.list;
-                *panels.files = false;
-                *panels.decoder = false;
-            }
-            Key::O => {
-                *panels.files = !*panels.files;
-                *panels.list = false;
-                *panels.decoder = false;
-            }
-            Key::D => {
-                *panels.decoder = !*panels.decoder;
-                *panels.list = false;
-                *panels.files = false;
-            }
+            Key::K => switch_tab(s, prev_tab, SideTab::List),
+            Key::O => switch_tab(s, prev_tab, SideTab::Rec),
+            Key::D => switch_tab(s, prev_tab, SideTab::Decode),
             Key::R if shift => panel::toggle_iq_recording(radio),
             Key::R => panel::toggle_audio_recording(radio),
             Key::L => s.show_bands = !s.show_bands,
             Key::T => s.show_times = !s.show_times,
-            Key::Escape => {
-                *panels.help = false;
-                *panels.list = false;
-                *panels.files = false;
-                *panels.decoder = false;
-            }
+            Key::Escape => *help = false,
             _ => c = false,
         }
         *changed |= c;
@@ -665,9 +622,9 @@ fn help_overlay(ui: &egui::Ui, skin: &Skin, disp: Rect) {
         ("[ ]", "narrower / wider bandwidth"),
         ("Z X 0", "zoom in / out / whole span"),
         ("P V A", "peak hold / persistence / auto levels"),
-        ("B K", "bookmark the VFO / the bookmarks list"),
-        ("R ⇧R O", "record audio / record IQ / recordings"),
-        ("D", "the digital-mode decoder (FT8, WSPR, CW, PSK31)"),
+        ("B", "bookmark the VFO (opens it in LIST)"),
+        ("K O D", "the LIST, REC and DECODE tabs (again: back)"),
+        ("R ⇧R", "record audio / record IQ"),
         ("L T", "band plan / UTC time marks"),
         ("I", "performance figures (or click STATS below)"),
         ("Click", "tune;  wheel tunes, Ctrl+wheel zooms"),

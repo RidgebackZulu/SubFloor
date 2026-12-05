@@ -1,11 +1,13 @@
-//! The recordings browser (O): the recordings, newest first, with playback (audio through the
-//! speakers, IQ as the source); the recording settings; and the IQ transport bar shown while a
-//! file plays as the source.
+//! The REC tab (O): recording (audio, IQ, automatic), its settings, and the recordings, newest
+//! first, with playback (audio through the speakers, IQ as the source). Also the IQ transport bar
+//! shown on the display while a file plays as the source.
 
-use super::{Skin, c32, c32a};
+use super::controls::{ButtonStyle, KnobSpec, button, knob, lamp, section};
+use super::side::{self, caps, chip};
+use super::{Palette, Skin, c32, c32a, panel};
 use crate::radio::Radio;
 use crate::settings::Settings;
-use egui::{Align, CornerRadius, Id, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use egui::{Align, Align2, CornerRadius, FontId, Id, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use sf_record::{AutoTiming, FileFormat, SampleFormat, StreamKind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -119,259 +121,272 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-/// Choices in a row of small selectable labels; returns the one picked.
-fn choices<T: Copy + PartialEq>(ui: &mut Ui, current: T, options: &[(T, &str)]) -> Option<T> {
-    let mut picked = None;
-    for (v, label) in options {
-        if ui.selectable_label(*v == current, RichText::new(*label).size(11.0)).clicked() {
-            picked = Some(*v);
-        }
-    }
-    picked
-}
-
 #[allow(clippy::too_many_arguments)]
-pub fn panel(
+pub fn tab(
     ui: &mut Ui,
-    skin: &Skin,
-    r: Rect,
+    skin: &mut Skin,
+    area: Rect,
     s: &mut Settings,
     radio: &Radio,
-    open: &mut bool,
+    notice: Option<&str>,
     actions: &mut Vec<Action>,
     changed: &mut bool,
 ) {
-    let pal = &skin.pal;
+    let pal = skin.pal.clone();
     let base = Id::unique("recordings panel");
-    let _ = ui.interact(r, base.with("block"), Sense::click_and_drag());
-    let painter = ui.painter().clone();
-    painter.rect_filled(r.expand(1.0), CornerRadius::same(9), c32a([0.0; 3], 0.35));
-    painter.rect_filled(r, CornerRadius::same(8), c32a(pal.display_bottom, 0.97));
-    painter.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, c32a(pal.accent, 0.55)), egui::StrokeKind::Inside);
-    let text = c32(pal.display_text);
-    let dim = c32a(pal.display_text, 0.55);
-    let label_font = egui::FontId::new(10.5, egui::FontFamily::Name("label".into()));
-    let folder = s.rec_folder();
-    let confirm_id = base.with("confirm");
-    let mut confirm: Option<PathBuf> = ui.data(|d| d.get_temp(confirm_id)).flatten();
-
-    let mut child = ui.new_child(UiBuilder::new().max_rect(r.shrink2(vec2(14.0, 10.0))).layout(Layout::top_down(Align::Min)));
-    let ui = &mut child;
-    ui.visuals_mut().override_text_color = Some(text);
-    ui.visuals_mut().extreme_bg_color = c32a(pal.display_top, 0.9);
-    ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+    let x0 = area.left();
+    let w = area.width();
+    let inner_l = x0 + 12.0;
+    let inner_w = w - 24.0;
     let mut force = false;
+    let audio = radio.listener.audio_rec.status();
+    let iq = radio.listener.iq_rec.status();
 
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("RECORDINGS").font(label_font.clone()).color(c32(pal.accent)));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add(egui::Button::new(RichText::new("×").size(15.0)).frame(false)).on_hover_text("close (O or Esc)").clicked() {
-                *open = false;
-            }
-            if ui.button(RichText::new("Open folder").size(11.0)).on_hover_text(folder.display().to_string()).clicked() {
-                let _ = std::fs::create_dir_all(&folder);
-                let _ = std::process::Command::new("xdg-open").arg(&folder).spawn();
-            }
-        });
-    });
-    ui.label(RichText::new(folder.display().to_string()).monospace().size(10.0).color(dim));
-
-    // What is being recorded right now.
-    for (what, st) in [("AUDIO", radio.listener.audio_rec.status()), ("IQ", radio.listener.iq_rec.status())] {
-        if st.recording {
-            let name = st.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let kind = if st.auto { "AUTO" } else { "REC" };
-            ui.label(
-                RichText::new(format!("● {kind} {what}  {}  {}  {name}", clock(st.seconds), size(st.bytes))).size(11.0).color(c32(pal.red)),
-            );
+    // MARK: Capture
+    let sec = Rect::from_min_size(pos2(x0, area.top()), vec2(w, 126.0));
+    section(ui, skin, sec, "CAPTURE");
+    let y = sec.top() + 18.0;
+    let gap = 6.0;
+    let bw = (inner_w - 3.0 * gap) / 4.0;
+    let cell = |i: f32| Rect::from_min_size(pos2(inner_l + i * (bw + gap), y), vec2(bw, 28.0));
+    if button(ui, skin, Id::unique("tab rec audio"), cell(0.0), "● REC", audio.recording && !audio.auto, ButtonStyle::Led)
+        .on_hover_text("record the audio, from the pre-roll back (R)")
+        .clicked()
+    {
+        panel::toggle_audio_recording(radio);
+    }
+    if button(ui, skin, Id::unique("tab rec iq"), cell(1.0), "IQ REC", iq.recording, ButtonStyle::Led)
+        .on_hover_text("record the IQ, from the pre-roll back (Shift+R)")
+        .clicked()
+    {
+        panel::toggle_iq_recording(radio);
+    }
+    let auto_tip =
+        if s.squelch_on { "record whenever the squelch opens" } else { "record whenever the squelch opens (turns the squelch on)" };
+    if button(ui, skin, Id::unique("tab rec auto"), cell(2.0), "AUTO", s.auto_record, ButtonStyle::Led).on_hover_text(auto_tip).clicked() {
+        s.auto_record = !s.auto_record;
+        if s.auto_record {
+            s.squelch_on = true;
         }
-        if let Some(e) = &st.error {
-            ui.label(RichText::new(e).size(10.5).color(c32(pal.yellow)));
-        }
-        if st.lost_frames > 0 {
-            ui.label(
-                RichText::new(format!("{what}: the disk fell behind; {} samples were lost", st.lost_frames))
-                    .size(10.5)
-                    .color(c32(pal.yellow)),
-            );
-        }
+        *changed = true;
+    }
+    let can_snap = iq.pre_roll_s >= 1.0 && !iq.recording;
+    let snap_tip = format!("write the last {:.0} s of IQ to a file now", iq.pre_roll_s);
+    if button(ui, skin, Id::unique("tab rec snap"), cell(3.0), "SAVE IQ", false, ButtonStyle::Led).on_hover_text(snap_tip).clicked()
+        && can_snap
+    {
+        radio.listener.iq_rec.start();
+        radio.listener.iq_rec.stop();
+        force = true;
+    }
+    // What each recorder is doing.
+    let glass = Rect::from_min_max(pos2(inner_l, y + 38.0), pos2(inner_l + inner_w, sec.bottom() - 12.0));
+    super::controls::well(skin, glass, 6.0, 6.0);
+    let p = ui.painter().clone();
+    let audio_fmt = format!("{} {}", s.rec_audio_format.label(), s.rec_audio_sample.label());
+    let iq_fmt = format!("{} {}", s.rec_iq_format.label(), s.rec_iq_sample.label());
+    for (i, (what, st, fmt)) in [("AUDIO", &audio, audio_fmt), ("IQ", &iq, iq_fmt)].into_iter().enumerate() {
+        let cy = glass.top() + 14.0 + i as f32 * 20.0;
+        let colour = if st.error.is_some() || st.lost_frames > 0 {
+            pal.yellow
+        } else if st.recording {
+            pal.red
+        } else {
+            pal.green
+        };
+        lamp(skin, pos2(glass.left() + 13.0, cy), 3.5, if st.recording || st.error.is_some() { 1.0 } else { 0.35 }, colour);
+        caps(&p, pos2(glass.left() + 24.0, cy), Align2::LEFT_CENTER, what, 8.5, c32a(pal.display_text, 0.7));
+        let text = if let Some(e) = &st.error {
+            e.clone()
+        } else if st.lost_frames > 0 {
+            format!("the disk fell behind: {} samples lost", st.lost_frames)
+        } else if st.recording {
+            format!("{} {}  {}  {}", if st.auto { "AUTO" } else { "REC" }, clock(st.seconds), size(st.bytes), fmt)
+        } else {
+            format!("ready · {:.0} s pre-roll · {fmt}", st.pre_roll_s)
+        };
+        let col = if st.error.is_some() || st.lost_frames > 0 {
+            c32(pal.yellow)
+        } else if st.recording {
+            c32(pal.red)
+        } else {
+            c32a(pal.display_text, 0.75)
+        };
+        let clip = Rect::from_min_max(pos2(glass.left() + 70.0, cy - 9.0), pos2(glass.right() - 8.0, cy + 9.0));
+        p.with_clip_rect(clip).text(pos2(clip.left(), cy), Align2::LEFT_CENTER, text, FontId::monospace(10.5), col);
     }
 
-    // MARK: Settings
-    egui::CollapsingHeader::new(RichText::new("SETTINGS").font(label_font.clone()).color(dim)).id_salt(base.with("settings")).show(
-        ui,
-        |ui| {
-            egui::Grid::new(base.with("grid")).num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
-                let fmt_label = |f: FileFormat| f.label();
-                ui.label(RichText::new("AUDIO").font(label_font.clone()).color(dim));
-                ui.horizontal(|ui| {
-                    let opts: Vec<(FileFormat, &str)> = StreamKind::Audio.file_formats().iter().map(|f| (*f, fmt_label(*f))).collect();
-                    if let Some(f) = choices(ui, s.rec_audio_format, &opts) {
-                        s.rec_audio_format = f;
-                        s.rec_audio_sample = StreamKind::Audio.nearest(f, s.rec_audio_sample);
-                        *changed = true;
-                    }
-                    ui.separator();
-                    let opts: Vec<(SampleFormat, &str)> =
-                        StreamKind::Audio.sample_formats(s.rec_audio_format).iter().map(|f| (*f, f.label())).collect();
-                    if let Some(f) = choices(ui, s.rec_audio_sample, &opts) {
-                        s.rec_audio_sample = f;
-                        *changed = true;
-                    }
-                });
-                ui.end_row();
-                ui.label(RichText::new("IQ").font(label_font.clone()).color(dim));
-                ui.horizontal(|ui| {
-                    let opts: Vec<(FileFormat, &str)> = StreamKind::Iq.file_formats().iter().map(|f| (*f, fmt_label(*f))).collect();
-                    if let Some(f) = choices(ui, s.rec_iq_format, &opts) {
-                        s.rec_iq_format = f;
-                        s.rec_iq_sample = StreamKind::Iq.nearest(f, s.rec_iq_sample);
-                        *changed = true;
-                    }
-                    ui.separator();
-                    let opts: Vec<(SampleFormat, &str)> =
-                        StreamKind::Iq.sample_formats(s.rec_iq_format).iter().map(|f| (*f, f.label())).collect();
-                    if let Some(f) = choices(ui, s.rec_iq_sample, &opts) {
-                        s.rec_iq_sample = f;
-                        *changed = true;
-                    }
-                });
-                ui.end_row();
-                ui.label(RichText::new("PRE-ROLL").font(label_font.clone()).color(dim));
-                if ui.add(egui::Slider::new(&mut s.rec_pre_roll_s, 5.0..=120.0).step_by(5.0).suffix(" s")).changed() {
-                    *changed = true;
-                }
-                ui.end_row();
-                ui.label(RichText::new("IQ MEMORY").font(label_font.clone()).color(dim));
-                ui.horizontal(|ui| {
-                    if let Some(mb) = choices(ui, s.rec_iq_memory_mb, &[(512, "512 MB"), (1024, "1 GB"), (2048, "2 GB"), (4096, "4 GB")]) {
-                        s.rec_iq_memory_mb = mb;
-                        *changed = true;
-                    }
-                });
-                ui.end_row();
-                let t = &mut s.auto_timing;
-                ui.label(RichText::new("AUTO STARTS").font(label_font.clone()).color(dim));
-                if ui.add(egui::Slider::new(&mut t.start_after, 0.5..=10.0).step_by(0.5).suffix(" s open")).changed() {
-                    *changed = true;
-                }
-                ui.end_row();
-                ui.label(RichText::new("AUTO STOPS").font(label_font.clone()).color(dim));
-                egui::ComboBox::from_id_salt(base.with("stop")).selected_text(format!("{} s shut", t.stop_after)).show_ui(ui, |ui| {
-                    for v in AutoTiming::STOP_CHOICES {
-                        if ui.selectable_value(&mut t.stop_after, v, format!("{v} s")).changed() {
-                            *changed = true;
-                        }
-                    }
-                });
-                ui.end_row();
-                ui.label(RichText::new("KEEP GAPS").font(label_font.clone()).color(dim));
-                egui::ComboBox::from_id_salt(base.with("keep")).selected_text(format!("up to {} s", t.keep_gaps_up_to)).show_ui(ui, |ui| {
-                    for v in AutoTiming::KEEP_CHOICES {
-                        if ui.selectable_value(&mut t.keep_gaps_up_to, v, format!("{v} s")).changed() {
-                            *changed = true;
-                        }
-                    }
-                });
-                ui.end_row();
-                ui.label(RichText::new("FOLDER").font(label_font.clone()).color(dim));
-                let key = base.with("folder text");
-                let mut typed: String = ui.data(|d| d.get_temp(key)).unwrap_or_else(|| folder.display().to_string());
-                let edit = ui.add(egui::TextEdit::singleline(&mut typed).desired_width(250.0));
-                if edit.lost_focus() {
-                    let t = typed.trim();
-                    s.rec_folder = (!t.is_empty() && Path::new(t) != sf_record::names::default_folder()).then(|| t.to_string());
-                    *changed = true;
-                    force = true;
-                }
-                ui.data_mut(|d| d.insert_temp(key, typed));
-                ui.end_row();
-            });
-            let pre = radio.listener.iq_rec.status().pre_roll_s;
-            let snap = ui.add_enabled(
-                pre >= 1.0 && !radio.listener.iq_rec.status().recording,
-                egui::Button::new(format!("Save the last {pre:.0} s of IQ")),
-            );
-            if snap.on_hover_text("writes the IQ pre-roll to a file now").clicked() {
-                radio.listener.iq_rec.start();
-                radio.listener.iq_rec.stop();
-                force = true;
+    // MARK: Setup
+    let sec = Rect::from_min_size(pos2(x0, sec.bottom() + 16.0), vec2(w, 190.0));
+    section(ui, skin, sec, "SETUP");
+    let label_w = 52.0;
+    let row_h = 22.0;
+    let mut y = sec.top() + 18.0;
+    let rows_l = inner_l + label_w;
+    let rows_w = inner_w - label_w;
+    // A stream's formats: the file format, a gap, then the sample format, on equal buttons.
+    for (k, kind) in [StreamKind::Audio, StreamKind::Iq].into_iter().enumerate() {
+        let (file, sample) = if k == 0 { (s.rec_audio_format, s.rec_audio_sample) } else { (s.rec_iq_format, s.rec_iq_sample) };
+        skin.silk(&p, pos2(inner_l, y + row_h / 2.0), Align2::LEFT_CENTER, if k == 0 { "AUDIO" } else { "IQ" }, 8.5, skin.dim());
+        let files = kind.file_formats();
+        let samples = kind.sample_formats(file);
+        let split = 10.0;
+        let n = 5.0;
+        let bw = (rows_w - split - (n - 2.0) * 4.0) / n;
+        let fr = Rect::from_min_size(pos2(rows_l, y), vec2(bw * files.len() as f32 + 4.0 * (files.len() as f32 - 1.0), row_h));
+        let opts: Vec<(FileFormat, &str)> = files.iter().map(|f| (*f, f.label())).collect();
+        if let Some(f) = side::choice_row(ui, skin, base.with(("file", k)), fr, file, &opts) {
+            if k == 0 {
+                s.rec_audio_format = f;
+                s.rec_audio_sample = kind.nearest(f, s.rec_audio_sample);
+            } else {
+                s.rec_iq_format = f;
+                s.rec_iq_sample = kind.nearest(f, s.rec_iq_sample);
             }
-        },
-    );
+            *changed = true;
+        }
+        let sr =
+            Rect::from_min_size(pos2(fr.right() + split, y), vec2(bw * samples.len() as f32 + 4.0 * (samples.len() as f32 - 1.0), row_h));
+        let labels: Vec<(SampleFormat, &str)> = samples.iter().map(|f| (*f, short_sample(*f))).collect();
+        if let Some(f) = side::choice_row(ui, skin, base.with(("sample", k)), sr, sample, &labels) {
+            if k == 0 {
+                s.rec_audio_sample = f;
+            } else {
+                s.rec_iq_sample = f;
+            }
+            *changed = true;
+        }
+        y += row_h + 7.0;
+    }
+    skin.silk(&p, pos2(inner_l, y + row_h / 2.0), Align2::LEFT_CENTER, "IQ MEM", 8.5, skin.dim());
+    let mr = Rect::from_min_size(pos2(rows_l, y), vec2(rows_w, row_h));
+    if let Some(mb) = side::choice_row(
+        ui,
+        skin,
+        base.with("mem"),
+        mr,
+        s.rec_iq_memory_mb,
+        &[(512, "512 MB"), (1024, "1 GB"), (2048, "2 GB"), (4096, "4 GB")],
+    ) {
+        s.rec_iq_memory_mb = mb;
+        *changed = true;
+    }
+    y += row_h + 10.0;
+    // The timing: knobs for the pre-roll and the automatic recorder.
+    let kw = inner_w / 4.0;
+    let kh = sec.bottom() - 8.0 - y;
+    let kcell = |i: f32| Rect::from_min_size(pos2(inner_l + i * kw, y), vec2(kw, kh));
+    let mut pre = s.rec_pre_roll_s;
+    if knob(ui, skin, base.with("pre"), kcell(0.0), &mut pre, KnobSpec::linear(5.0, 120.0, 30.0, 5.0), "PRE-ROLL", |v| format!("{v:.0} s"))
+        .on_hover_text("how far back a recording reaches when you start it")
+        .changed()
+    {
+        s.rec_pre_roll_s = pre;
+        *changed = true;
+    }
+    let t = &mut s.auto_timing;
+    let mut start = t.start_after;
+    if knob(ui, skin, base.with("start"), kcell(1.0), &mut start, KnobSpec::linear(0.5, 10.0, 2.0, 0.5), "AUTO ON", |v| format!("{v:.1} s"))
+        .on_hover_text("AUTO starts once the squelch has been open this long")
+        .changed()
+    {
+        t.start_after = start;
+        *changed = true;
+    }
+    let mut stop = choice_index(t.stop_after, &AutoTiming::STOP_CHOICES);
+    let n = AutoTiming::STOP_CHOICES.len() as f64 - 1.0;
+    if knob(ui, skin, base.with("stop"), kcell(2.0), &mut stop, KnobSpec::linear(0.0, n, 3.0, 1.0), "AUTO OFF", |v| {
+        format!("{:.0} s", AutoTiming::STOP_CHOICES[v as usize])
+    })
+    .on_hover_text("AUTO stops once the squelch has been shut this long")
+    .changed()
+    {
+        t.stop_after = AutoTiming::STOP_CHOICES[stop as usize];
+        *changed = true;
+    }
+    let mut keep = choice_index(t.keep_gaps_up_to, &AutoTiming::KEEP_CHOICES);
+    let n = AutoTiming::KEEP_CHOICES.len() as f64 - 1.0;
+    if knob(ui, skin, base.with("keep"), kcell(3.0), &mut keep, KnobSpec::linear(0.0, n, 4.0, 1.0), "KEEP GAPS", |v| {
+        format!("{:.0} s", AutoTiming::KEEP_CHOICES[v as usize])
+    })
+    .on_hover_text("pauses up to this long keep their real audio; longer ones are cut short")
+    .changed()
+    {
+        t.keep_gaps_up_to = AutoTiming::KEEP_CHOICES[keep as usize];
+        *changed = true;
+    }
 
-    // MARK: The list
+    // MARK: Files
+    let sec = Rect::from_min_max(pos2(x0, sec.bottom() + 16.0), area.max);
+    section(ui, skin, sec, "RECORDINGS");
+    let folder = s.rec_folder();
+    let y = sec.top() + 18.0;
+    let open = Rect::from_min_size(pos2(inner_l + inner_w - 64.0, y), vec2(64.0, 26.0));
+    let fr = Rect::from_min_max(pos2(inner_l, y), pos2(open.left() - 8.0, y + 26.0));
+    let key = base.with("folder text");
+    let mut typed: String = ui.data(|d| d.get_temp(key)).unwrap_or_else(|| folder.display().to_string());
+    let edit = side::field(ui, skin, fr, base.with("folder"), &mut typed, "~/Music/SubFloor");
+    if edit.lost_focus() || (typed.is_empty() && edit.changed()) {
+        let t = typed.trim();
+        s.rec_folder = (!t.is_empty() && Path::new(t) != sf_record::names::default_folder()).then(|| t.to_string());
+        if typed.is_empty() {
+            typed = sf_record::names::default_folder().display().to_string();
+        }
+        *changed = true;
+        force = true;
+    }
+    edit.on_hover_text("where recordings go (Enter to apply)");
+    ui.data_mut(|d| d.insert_temp(key, typed));
+    if button(ui, skin, base.with("open"), open, "OPEN", false, ButtonStyle::Led)
+        .on_hover_text("open the folder in the file manager")
+        .clicked()
+    {
+        let _ = std::fs::create_dir_all(&folder);
+        let _ = std::process::Command::new("xdg-open").arg(&folder).spawn();
+    }
+    let bottom = if notice.is_some() { sec.bottom() - 40.0 } else { sec.bottom() - 12.0 };
+    let list_r = Rect::from_min_max(pos2(inner_l, y + 36.0), pos2(inner_l + inner_w, bottom));
+    if let Some(n) = notice {
+        let galley = p.layout(n.to_string(), FontId::proportional(10.0), c32(pal.yellow), inner_w);
+        p.galley(pos2(inner_l, bottom + 6.0), galley, c32(pal.yellow));
+    }
+
+    let confirm_id = base.with("confirm");
+    let mut confirm: Option<PathBuf> = ui.data(|d| d.get_temp(confirm_id)).flatten();
     let list = entries(&folder, force);
     let playing_audio = radio.player.as_ref().map(|p| p.path.clone());
     let playing_iq = radio.playback.as_ref().map(|p| p.info.path.clone());
     let mut remove: Option<PathBuf> = None;
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    let mut g = side::glass(ui, skin, list_r);
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut g, |ui| {
         if list.is_empty() {
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("No recordings yet. ● REC records the audio; IQ REC the IQ; AUTO records whenever the squelch opens.")
-                    .color(dim),
-            );
+            side::empty(ui, &pal, "NO RECORDINGS YET", "● REC records the audio, IQ REC the IQ;\nAUTO records whenever the squelch opens.");
         }
         for e in &list {
             let is_playing = playing_audio.as_deref() == Some(e.path.as_path()) || playing_iq.as_deref() == Some(e.path.as_path());
-            ui.horizontal(|ui| {
-                let (badge, colour) = if e.iq { ("IQ", pal.yellow) } else { ("AUD", pal.accent) };
-                let (b, _) = ui.allocate_exact_size(vec2(28.0, 15.0), Sense::hover());
-                ui.painter().rect_filled(b, CornerRadius::same(3), c32a(colour, 0.85));
-                ui.painter().text(
-                    b.center(),
-                    egui::Align2::CENTER_CENTER,
-                    badge,
-                    egui::FontId::new(8.5, egui::FontFamily::Name("label".into())),
-                    c32(pal.bg),
-                );
-                let when = e
-                    .start_unix
-                    .map(|t| {
-                        let u = sf_record::time::utc(t);
-                        format!("{:02}-{:02} {:02}:{:02}Z", u.month, u.day, u.hour, u.minute)
-                    })
-                    .unwrap_or_default();
-                let freq = e.frequency_hz.map(|f| format!("{:.4}", f / 1e6)).unwrap_or_else(|| "—".into());
-                let name = RichText::new(format!("{when}  {freq} {}", e.label)).monospace().size(11.0);
-                let name = if is_playing { name.color(c32(pal.accent)) } else { name };
-                ui.add(egui::Label::new(name).truncate()).on_hover_text(e.path.display().to_string());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let asking = confirm.as_deref() == Some(e.path.as_path());
-                    let del = if asking { RichText::new("delete?").color(c32(pal.red)) } else { RichText::new("×").color(dim) };
-                    if ui.add(egui::Button::new(del).frame(asking)).on_hover_text("delete the file").clicked() {
-                        if asking {
-                            remove = Some(e.path.clone());
-                            confirm = None;
-                        } else {
-                            confirm = Some(e.path.clone());
-                        }
-                    }
-                    let (play, tip) = if is_playing {
-                        ("■", "stop")
-                    } else if e.iq {
-                        ("▶", "play as the source")
-                    } else {
-                        ("▶", "play")
-                    };
-                    if ui.add(egui::Button::new(RichText::new(play).size(12.0))).on_hover_text(tip).clicked() {
-                        actions.push(match (is_playing, e.iq) {
-                            (true, true) => Action::StopIq,
-                            (true, false) => Action::StopAudio,
-                            (false, true) => Action::PlayIq(e.path.clone()),
-                            (false, false) => Action::PlayAudio(e.path.clone()),
-                        });
-                    }
-                    ui.label(RichText::new(format!("{}  {}", clock(e.seconds), size(e.bytes))).monospace().size(10.5).color(dim));
-                });
-            });
-            // The audio player's position, clickable to seek.
-            if let Some(p) = radio.player.as_ref().filter(|p| p.path == e.path) {
-                let pos = p.transport.position.load(Ordering::Relaxed) as f64 / p.rate.max(1) as f64;
-                if let Some(t) = seek_bar(ui, skin, base.with(("seek", &e.path)), pos, p.seconds(), ui.available_width()) {
-                    p.transport.seek((t * p.rate as f64) as u64);
+            let asking = confirm.as_deref() == Some(e.path.as_path());
+            match file_row(ui, &pal, e, is_playing, asking) {
+                Some(FileAction::Play) => actions.push(match (is_playing, e.iq) {
+                    (true, true) => Action::StopIq,
+                    (true, false) => Action::StopAudio,
+                    (false, true) => Action::PlayIq(e.path.clone()),
+                    (false, false) => Action::PlayAudio(e.path.clone()),
+                }),
+                Some(FileAction::AskDelete) => confirm = Some(e.path.clone()),
+                Some(FileAction::Delete) => {
+                    remove = Some(e.path.clone());
+                    confirm = None;
                 }
+                None => {}
+            }
+            // The audio player's position, clickable to seek.
+            if let Some(pl) = radio.player.as_ref().filter(|pl| pl.path == e.path) {
+                let pos = pl.transport.position.load(Ordering::Relaxed) as f64 / pl.rate.max(1) as f64;
+                let w = ui.available_width();
+                if let Some(t) = seek_bar(ui, skin, base.with(("seek", &e.path)), pos, pl.seconds(), w) {
+                    pl.transport.seek((t * pl.rate as f64) as u64);
+                }
+                ui.add_space(3.0);
             }
         }
     });
@@ -389,6 +404,110 @@ pub fn panel(
         entries(&folder, true);
     }
     ui.data_mut(|d| d.insert_temp(confirm_id, confirm));
+}
+
+fn short_sample(f: SampleFormat) -> &'static str {
+    match f {
+        SampleFormat::Int16 => "16",
+        SampleFormat::Int24 => "24",
+        SampleFormat::Float32 => "FLOAT",
+    }
+}
+
+/// The index of the choice nearest `v`.
+fn choice_index(v: f64, choices: &[f64]) -> f64 {
+    choices.iter().enumerate().min_by(|a, b| (a.1 - v).abs().total_cmp(&(b.1 - v).abs())).map(|(i, _)| i as f64).unwrap_or(0.0)
+}
+
+enum FileAction {
+    Play,
+    AskDelete,
+    Delete,
+}
+
+/// One recording: its kind, frequency and label, when, how long and how big; a play button, and
+/// (on hover) delete.
+fn file_row(ui: &mut Ui, pal: &Palette, e: &Entry, playing: bool, asking: bool) -> Option<FileAction> {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+    let hover = ui.rect_contains_pointer(r);
+    let p = ui.painter().clone();
+    if playing {
+        p.rect_filled(r, CornerRadius::same(5), c32a(pal.accent, 0.14));
+    } else if hover {
+        p.rect_filled(r, CornerRadius::same(5), c32a(pal.display_text, 0.06));
+    }
+    // The kind.
+    let (badge, colour) = if e.iq { ("IQ", pal.yellow) } else { ("AUD", pal.accent) };
+    let b = Rect::from_min_size(pos2(r.left() + 5.0, r.top() + 5.0), vec2(30.0, 14.0));
+    p.rect_filled(b, CornerRadius::same(3), c32a(colour, 0.85));
+    p.text(b.center(), Align2::CENTER_CENTER, badge, FontId::new(8.0, egui::FontFamily::Name("label".into())), c32(pal.bg));
+    let ext = e.path.extension().map(|x| x.to_string_lossy().to_uppercase()).unwrap_or_default();
+    let ext = if ext == "SIGMF-DATA" { "SIGMF".to_string() } else { ext };
+    caps(&p, pos2(b.center().x, r.bottom() - 9.0), Align2::CENTER_CENTER, &ext, 7.0, c32a(pal.display_text, 0.4));
+    // Play / stop: a round button, always there.
+    let play = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(26.0, 26.0));
+    let pr = ui.interact(play, Id::unique(("rec play", &e.path)), Sense::click());
+    let ph = pr.hovered();
+    p.circle(
+        play.center(),
+        12.0,
+        if playing || ph { c32a(pal.accent, 0.9) } else { c32a(pal.display_text, 0.10) },
+        Stroke::new(1.0, c32a(pal.accent, 0.6)),
+    );
+    let ink = if playing || ph { c32(pal.bg) } else { c32(pal.accent) };
+    let c = play.center();
+    if playing {
+        p.rect_filled(Rect::from_center_size(c, vec2(8.0, 8.0)), CornerRadius::same(1), ink);
+    } else {
+        p.add(egui::Shape::convex_polygon(vec![c + vec2(-3.0, -5.0), c + vec2(5.5, 0.0), c + vec2(-3.0, 5.0)], ink, Stroke::NONE));
+    }
+    if ph {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let tip = match (playing, e.iq) {
+        (true, _) => "stop",
+        (false, true) => "play as the source (the radio pauses)",
+        (false, false) => "play through the speakers",
+    };
+    let mut action = if pr.on_hover_text(tip).clicked() { Some(FileAction::Play) } else { None };
+    // Delete, on hover.
+    let mut right = play.left() - 6.0;
+    if hover || asking {
+        let w = if asking { 58.0 } else { 20.0 };
+        let del = Rect::from_min_size(pos2(right - w, r.center().y - 10.0), vec2(w, 20.0));
+        let (txt, col) = if asking { ("DELETE?", c32(pal.red)) } else { ("×", c32a(pal.display_text, 0.6)) };
+        if chip(ui, del, Id::unique(("rec del", &e.path)), txt, col, pal).on_hover_text("delete the file").clicked() {
+            action = Some(if asking { FileAction::Delete } else { FileAction::AskDelete });
+        }
+        right = del.left() - 4.0;
+    }
+    // Two lines: frequency and label; when, how long, how big.
+    let tx = b.right() + 9.0;
+    let clip = Rect::from_min_max(pos2(tx, r.top()), pos2(right, r.bottom()));
+    let pc = p.with_clip_rect(clip);
+    let freq = e.frequency_hz.map(|f| format!("{:.4} MHz", f / 1e6)).unwrap_or_else(|| "—".into());
+    let col = if playing { c32(pal.accent) } else { c32(pal.display_text) };
+    let f_r = pc.text(pos2(tx, r.top() + 11.0), Align2::LEFT_CENTER, freq, FontId::monospace(11.5), col);
+    caps(&pc, pos2(f_r.right() + 8.0, r.top() + 11.0), Align2::LEFT_CENTER, &e.label, 8.5, c32a(pal.display_text, 0.6));
+    let when = e
+        .start_unix
+        .map(|t| {
+            let u = sf_record::time::utc(t);
+            format!("{:04}-{:02}-{:02} {:02}:{:02}Z", u.year, u.month, u.day, u.hour, u.minute)
+        })
+        .unwrap_or_default();
+    pc.text(
+        pos2(tx, r.bottom() - 10.0),
+        Align2::LEFT_CENTER,
+        format!("{when}  ·  {}  ·  {}", clock(e.seconds), size(e.bytes)),
+        FontId::monospace(10.0),
+        c32a(pal.display_text, 0.5),
+    );
+    if action.is_none() && resp.double_clicked() {
+        action = Some(FileAction::Play);
+    }
+    resp.on_hover_text(e.path.display().to_string());
+    action
 }
 
 /// A position bar with the time; returns where it was clicked or dragged to (seconds).
@@ -437,7 +556,7 @@ pub fn transport(ui: &mut Ui, skin: &Skin, r: Rect, radio: &Radio, actions: &mut
     painter.rect_stroke(r, CornerRadius::same(7), Stroke::new(1.0, c32a(pal.yellow, 0.6)), egui::StrokeKind::Inside);
     let mut child = ui.new_child(UiBuilder::new().max_rect(r.shrink2(vec2(10.0, 4.0))).layout(Layout::left_to_right(Align::Center)));
     let ui = &mut child;
-    ui.visuals_mut().override_text_color = Some(c32(pal.display_text));
+    side::glass_style(ui, pal);
     let paused = t.paused.load(Ordering::Relaxed) || t.ended.load(Ordering::Relaxed);
     if ui.add(egui::Button::new(RichText::new(if paused { "▶" } else { "❚❚" }).size(13.0))).on_hover_text("play / pause").clicked() {
         if t.ended.load(Ordering::Relaxed) {

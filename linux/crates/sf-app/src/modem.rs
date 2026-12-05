@@ -98,7 +98,7 @@ fn now() -> f64 {
 }
 
 /// The decode log, appended to.
-fn log_path() -> std::path::PathBuf {
+pub fn log_path() -> std::path::PathBuf {
     let home = std::env::var("HOME").map(std::path::PathBuf::from).unwrap_or_else(|_| "/tmp".into());
     let data = std::env::var("XDG_DATA_HOME")
         .ok()

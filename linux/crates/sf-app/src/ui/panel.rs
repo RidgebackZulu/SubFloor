@@ -374,12 +374,11 @@ fn tuning_dial(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, changed: 
 
 // MARK: The side panel
 
-pub fn side(ui: &mut Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radio, changed: &mut bool, colormap_changed: &mut bool) {
-    faceplate(skin, rect, 23);
-    let pad = 14.0;
-    let w = rect.width() - 2.0 * pad;
-    let x0 = rect.left() + pad;
-    let mut y = rect.top() + 18.0;
+/// The RADIO tab: the RSP's front end, sampling, and how the device is doing.
+pub fn radio_tab(ui: &mut Ui, skin: &mut Skin, area: Rect, s: &mut Settings, radio: &Radio, changed: &mut bool) {
+    let w = area.width();
+    let x0 = area.left();
+    let mut y = area.top();
 
     // RF front end.
     let sec = Rect::from_min_size(pos2(x0, y), vec2(w, 214.0));
@@ -510,6 +509,58 @@ pub fn side(ui: &mut Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &
     );
     y = sec.bottom() + 16.0;
 
+    // The device: what it is, what it is doing, and whether the signal path is clean.
+    let sec = Rect::from_min_size(pos2(x0, y), vec2(w, 132.0));
+    section(ui, skin, sec, "DEVICE");
+    let glass = Rect::from_min_max(pos2(x0 + 12.0, y + 18.0), pos2(x0 + w - 12.0, sec.bottom() - 12.0));
+    controls::well(skin, glass, 6.0, 6.0);
+    let (name, colour, on) = source_state(skin, s, radio);
+    lamp(skin, pos2(glass.left() + 15.0, glass.top() + 15.0), 4.0, on, colour);
+    let p = ui.painter();
+    let text = skin.pal.display_text;
+    super::side::caps(p, pos2(glass.left() + 27.0, glass.top() + 15.0), Align2::LEFT_CENTER, &name, 10.5, c32(text));
+    let state = if !s.running {
+        "STOPPED"
+    } else if radio.playback.is_some() || radio.rsp_streaming() || s.source == Source::Demo {
+        "RUNNING"
+    } else {
+        "WAITING"
+    };
+    super::side::caps(p, pos2(glass.right() - 10.0, glass.top() + 15.0), Align2::RIGHT_CENTER, state, 8.5, c32a(text, 0.55));
+    let st = radio.stats;
+    let gr = if s.agc == Agc::Off { s.if_gain_reduction } else { radio.agc_gr };
+    let health = if radio.overloaded() {
+        ("OVERLOAD: lower the LNA state or the IF gain".to_string(), skin.pal.red)
+    } else if st.dropped_samples > 0 {
+        (format!("{} samples dropped (the host fell behind)", st.dropped_samples), skin.pal.yellow)
+    } else {
+        ("signal path clean: no overload, nothing dropped".to_string(), skin.pal.green)
+    };
+    let lines = [
+        (format!("IN    {:>7.3} MS/s   ·   {:>4.0} FFT/s", st.samples_per_s / 1e6, st.ffts_per_s), text),
+        (format!("GAIN  LNA {}   ·   IF {gr:.0} dB{}", s.lna_state, if s.agc == Agc::Off { "" } else { " (AGC)" }), text),
+        health,
+    ];
+    for (i, (l, c)) in lines.into_iter().enumerate() {
+        let alpha = if i < 2 { 0.78 } else { 0.9 };
+        p.text(
+            pos2(glass.left() + 12.0, glass.top() + 36.0 + i as f32 * 17.0),
+            Align2::LEFT_CENTER,
+            l,
+            egui::FontId::monospace(10.5),
+            c32a(c, alpha),
+        );
+    }
+}
+
+/// The DISPLAY tab: the analyser and the waterfall, the view, and the display's overlays.
+pub fn display_tab(ui: &mut Ui, skin: &mut Skin, area: Rect, s: &mut Settings, changed: &mut bool, colormap_changed: &mut bool) {
+    let w = area.width();
+    let x0 = area.left();
+    let mut y = area.top();
+    let cw = w / 3.0;
+    let row = |i: f32, top: f32, h: f32| Rect::from_min_size(pos2(x0 + cw * i, top), vec2(cw, h));
+
     // Display.
     let sec = Rect::from_min_size(pos2(x0, y), vec2(w, 258.0));
     section(ui, skin, sec, "DISPLAY");
@@ -597,8 +648,7 @@ pub fn side(ui: &mut Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &
     y = sec.bottom() + 16.0;
 
     // View: a zoom fader and quick buttons.
-    let remaining = rect.bottom() - y - 10.0;
-    if remaining > 60.0 {
+    {
         let sec = Rect::from_min_size(pos2(x0, y), vec2(w, 66.0));
         section(ui, skin, sec, "VIEW");
         let full = span(s);
@@ -622,7 +672,61 @@ pub fn side(ui: &mut Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &
             s.center_hz = s.vfo_hz;
             *changed = true;
         }
+        y = sec.bottom() + 16.0;
     }
+
+    // Overlays: what is drawn over the spectrum, the band plan's region, and the colour depth.
+    let sec = Rect::from_min_size(pos2(x0, y), vec2(w, 134.0));
+    section(ui, skin, sec, "OVERLAYS");
+    let inner_l = x0 + 12.0;
+    let inner_w = w - 24.0;
+    let bw3 = (inner_w - 2.0 * 8.0) / 3.0;
+    let toggles: [(&str, bool, &str); 3] = [
+        ("BANDS", s.show_bands, "the band plan along the spectrum (L)"),
+        ("FLAGS", s.show_bookmarks, "bookmark flags on the spectrum"),
+        ("UTC", s.show_times, "UTC time marks down the waterfall (T)"),
+    ];
+    for (i, (name, on, tip)) in toggles.into_iter().enumerate() {
+        let r = Rect::from_min_size(pos2(inner_l + i as f32 * (bw3 + 8.0), y + 18.0), vec2(bw3, 27.0));
+        if button(ui, skin, Id::unique(("ovl", i)), r, name, on, ButtonStyle::Led).on_hover_text(tip).clicked() {
+            match i {
+                0 => s.show_bands = !s.show_bands,
+                1 => s.show_bookmarks = !s.show_bookmarks,
+                _ => s.show_times = !s.show_times,
+            }
+            *changed = true;
+        }
+    }
+    let label_w = 62.0;
+    let p = ui.painter().clone();
+    let ry = y + 58.0;
+    skin.silk(&p, pos2(inner_l, ry + 11.0), Align2::LEFT_CENTER, "REGION", 8.5, skin.dim());
+    let auto_region = crate::bandplan::region_from_timezone();
+    let auto = format!("AUTO {auto_region}");
+    let rr = Rect::from_min_size(pos2(inner_l + label_w, ry), vec2(inner_w - label_w, 22.0));
+    if let Some(r) =
+        super::side::choice_row(ui, skin, Id::unique("region"), rr, s.band_region, &[(0, auto.as_str()), (1, "R1"), (2, "R2"), (3, "R3")])
+    {
+        s.band_region = r;
+        *changed = true;
+    }
+    let dy = ry + 32.0;
+    skin.silk(&p, pos2(inner_l, dy + 11.0), Align2::LEFT_CENTER, "DEPTH", 8.5, skin.dim());
+    let dr = Rect::from_min_size(pos2(inner_l + label_w, dy), vec2(inner_w - label_w, 22.0));
+    let depth = s.color_depth.clone();
+    if let Some(d) =
+        super::side::choice_row(ui, skin, Id::unique("depth"), dr, depth.as_str(), &[("auto", "AUTO"), ("8", "8-BIT"), ("10", "10-BIT")])
+    {
+        s.color_depth = d.to_string();
+        *changed = true;
+    }
+    p.text(
+        pos2(sec.right() - 12.0, sec.bottom() - 7.0),
+        Align2::RIGHT_BOTTOM,
+        "depth applies at the next start",
+        egui::FontId::proportional(9.5),
+        c32(skin.dim()),
+    );
 }
 
 fn short_window(label: &str) -> &str {
