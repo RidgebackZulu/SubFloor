@@ -81,6 +81,28 @@ pub fn set_view(s: &mut Settings, start: f64, width: f64) {
     s.view = Some((lo, lo + width));
 }
 
+/// Moves the view by `dhz`; at full span, moves the band under the VFO like turning a dial.
+pub fn pan(s: &mut Settings, dhz: f64, vstart: f64, vspan: f64) {
+    if s.view.is_some() {
+        set_view(s, vstart + dhz, vspan);
+    } else {
+        s.center_hz = (s.center_hz + dhz).max(1e5);
+        let half = span(s) / 2.0;
+        if (s.vfo_hz - s.center_hz).abs() > half * 0.95 {
+            s.vfo_hz = s.center_hz + (s.vfo_hz - s.center_hz).clamp(-half * 0.95, half * 0.95);
+        }
+    }
+}
+
+/// Puts the VFO in the middle of what the radio captures, and of the view.
+pub fn centre(s: &mut Settings) {
+    s.center_hz = s.vfo_hz;
+    if s.view.is_some() {
+        let (_, width) = view(s);
+        set_view(s, s.vfo_hz - width / 2.0, width);
+    }
+}
+
 pub fn zoom(s: &mut Settings, factor: f64, around_hz: f64) {
     let (start, width) = view(s);
     let t = ((around_hz - start) / width).clamp(0.0, 1.0);
@@ -234,17 +256,7 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
         let dx = response.drag_delta().x;
         match mode {
             Drag::Pan => {
-                let dhz = -(dx / inner.width()) as f64 * vspan;
-                if s.view.is_some() {
-                    set_view(s, vstart + dhz, vspan);
-                } else {
-                    // At full span, drag the band under the VFO like turning a dial.
-                    s.center_hz = (s.center_hz + dhz).max(1e5);
-                    let half = span(s) / 2.0;
-                    if (s.vfo_hz - s.center_hz).abs() > half * 0.95 {
-                        s.vfo_hz = s.center_hz + (s.vfo_hz - s.center_hz).clamp(-half * 0.95, half * 0.95);
-                    }
-                }
+                pan(s, -(dx / inner.width()) as f64 * vspan, vstart, vspan);
                 moved = true;
                 *changed = true;
             }
@@ -285,7 +297,44 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
         moved = true;
         *changed = true;
     }
-    let (tune_notches, zoom_notches) = if pointer.is_some() { super::controls::wheel_split(ui, id, inner) } else { (0.0, 0.0) };
+    // A mouse wheel tunes (with Ctrl or Shift, zooms). Two fingers on a trackpad zoom (up and down)
+    // and pan (sideways), unless that is turned off on the DISPLAY tab.
+    let (tune_notches, zoom_notches) = match pointer {
+        None => (0.0, 0.0),
+        Some(_) if s.trackpad_zoom => super::controls::wheel_split_lines(ui, id, inner),
+        Some(_) => super::controls::wheel_split(ui, id, inner),
+    };
+    if s.trackpad_zoom
+        && let Some(p) = pointer
+    {
+        let d = super::controls::trackpad(ui, inner);
+        // One axis per gesture: the one it started along, until the fingers rest a moment.
+        let lock_key = id.with("swipe axis");
+        let now = ui.input(|i| i.time);
+        let mut lock: Option<(bool, f64)> = ui.data(|m| m.get_temp(lock_key));
+        if lock.is_some_and(|(_, t)| now - t > 0.2) {
+            lock = None;
+        }
+        if d != egui::Vec2::ZERO {
+            // A clear move along the other axis takes over at once.
+            let strongly = |a: f32, b: f32| a.abs() > 3.0 && a.abs() > 3.0 * b.abs();
+            let vertical = match lock.map(|(v, _)| v) {
+                Some(true) if strongly(d.x, d.y) => false,
+                Some(false) if strongly(d.y, d.x) => true,
+                Some(v) => v,
+                None => d.y.abs() >= d.x.abs(),
+            };
+            ui.data_mut(|m| m.insert_temp(lock_key, (vertical, now)));
+            if vertical {
+                let dy = if s.trackpad_invert { -d.y } else { d.y } as f64;
+                zoom(s, (-dy * 0.006).exp(), hz_at(p.x, vstart, vspan));
+            } else {
+                pan(s, -(d.x / inner.width()) as f64 * vspan, vstart, vspan);
+            }
+            moved = true;
+            *changed = true;
+        }
+    }
     if zoom_notches != 0.0 {
         let around = pointer.map(|p| hz_at(p.x, vstart, vspan)).unwrap_or(s.vfo_hz);
         zoom(s, 0.8f64.powf(zoom_notches as f64), around);

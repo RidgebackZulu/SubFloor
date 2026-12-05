@@ -22,12 +22,39 @@ pub fn wheel_notches(ui: &Ui, id: Id, rect: Rect) -> f32 {
 /// Wheel notches over `rect`, split into plain scrolling and scrolling with Ctrl, Shift or Super
 /// held (read from each wheel event, as the keys were when it turned).
 pub fn wheel_split(ui: &Ui, id: Id, rect: Rect) -> (f32, f32) {
-    let plain = wheel_filtered(ui, id.with("plain"), rect, false);
-    let modified = wheel_filtered(ui, id.with("mod"), rect, true);
+    let plain = wheel_filtered(ui, id.with("plain"), rect, false, true);
+    let modified = wheel_filtered(ui, id.with("mod"), rect, true, true);
     (plain, modified)
 }
 
-fn wheel_filtered(ui: &Ui, id: Id, rect: Rect, with_modifier: bool) -> f32 {
+/// As `wheel_split`, but plain scrolling counts a mouse wheel's notches only: a trackpad's smooth
+/// scrolling (in points) is left for `trackpad`.
+pub fn wheel_split_lines(ui: &Ui, id: Id, rect: Rect) -> (f32, f32) {
+    let plain = wheel_filtered(ui, id.with("plain"), rect, false, false);
+    let modified = wheel_filtered(ui, id.with("mod"), rect, true, true);
+    (plain, modified)
+}
+
+/// Two-finger trackpad scrolling over `rect` this frame, in points (no Ctrl, Shift or Super held).
+/// Mouse wheels, which scroll in whole notches, are not included.
+pub fn trackpad(ui: &Ui, rect: Rect) -> Vec2 {
+    if !ui.rect_contains_pointer(rect) {
+        return Vec2::ZERO;
+    }
+    let mut d = Vec2::ZERO;
+    ui.input(|i| {
+        for e in &i.raw.events {
+            if let egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, modifiers, .. } = e
+                && !(modifiers.ctrl || modifiers.shift || modifiers.command || modifiers.mac_cmd)
+            {
+                d += *delta;
+            }
+        }
+    });
+    d
+}
+
+fn wheel_filtered(ui: &Ui, id: Id, rect: Rect, with_modifier: bool, with_points: bool) -> f32 {
     let hovered = ui.rect_contains_pointer(rect);
     if !hovered {
         return 0.0;
@@ -44,7 +71,8 @@ fn wheel_filtered(ui: &Ui, id: Id, rect: Rect, with_modifier: bool) -> f32 {
                 match unit {
                     egui::MouseWheelUnit::Line => lines += delta.y + delta.x,
                     egui::MouseWheelUnit::Page => lines += (delta.y + delta.x) * 10.0,
-                    egui::MouseWheelUnit::Point => points += delta.y + delta.x,
+                    egui::MouseWheelUnit::Point if with_points => points += delta.y + delta.x,
+                    egui::MouseWheelUnit::Point => {}
                 }
             }
         }

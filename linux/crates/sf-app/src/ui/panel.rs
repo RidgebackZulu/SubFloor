@@ -767,31 +767,35 @@ pub fn display_tab(ui: &mut Ui, skin: &mut Skin, area: Rect, s: &mut Settings, c
     }
     y = sec.bottom() + 16.0;
 
-    // View: a zoom fader and quick buttons.
+    // The trackpad: two fingers zoom and pan the display.
     {
         let sec = Rect::from_min_size(pos2(x0, y), vec2(w, 66.0));
-        section(ui, skin, sec, "VIEW");
-        let full = span(s);
-        let (vstart, vspan) = view(s);
-        let mut z = (full / vspan).log2();
-        let fr = Rect::from_min_size(pos2(x0 + 12.0, y + 18.0), vec2(w - 150.0, 34.0));
-        if fader(ui, skin, Id::unique("zoom"), fr, &mut z, 0.0, 12.0, false).changed() {
-            let width = full / 2f64.powf(z);
-            let mid = if s.view.is_some() { vstart + vspan / 2.0 } else { s.vfo_hz };
-            display::set_view(s, mid - width / 2.0, width);
+        section(ui, skin, sec, "TRACKPAD");
+        let bw = 120.0;
+        let r1 = Rect::from_min_size(pos2(x0 + 12.0, y + 18.0), vec2(bw, 27.0));
+        if button(ui, skin, Id::unique("swipe zoom"), r1, "SWIPE ZOOMS", s.trackpad_zoom, ButtonStyle::Led)
+            .on_hover_text("two fingers up and down zoom the display, sideways pan it.\nOff: they tune, like a mouse wheel.")
+            .clicked()
+        {
+            s.trackpad_zoom = !s.trackpad_zoom;
             *changed = true;
         }
-        skin.silk(ui.painter(), pos2(fr.center().x, fr.bottom() + 1.0), Align2::CENTER_TOP, "ZOOM", 7.5, skin.dim());
-        let r1 = Rect::from_min_size(pos2(fr.right() + 12.0, y + 20.0), vec2(56.0, 27.0));
-        if button(ui, skin, Id::unique("full"), r1, "FULL", s.view.is_none(), ButtonStyle::Led).clicked() {
-            s.view = None;
+        let r2 = Rect::from_min_size(pos2(r1.right() + 8.0, y + 18.0), vec2(80.0, 27.0));
+        if button(ui, skin, Id::unique("swipe invert"), r2, "INVERT", s.trackpad_invert, ButtonStyle::Led)
+            .on_hover_text("zoom the other way round")
+            .clicked()
+        {
+            s.trackpad_invert = !s.trackpad_invert;
             *changed = true;
         }
-        let r2 = Rect::from_min_size(pos2(r1.right() + 8.0, y + 20.0), vec2(56.0, 27.0));
-        if button(ui, skin, Id::unique("ctr"), r2, "CENTRE", false, ButtonStyle::Led).clicked() {
-            s.center_hz = s.vfo_hz;
-            *changed = true;
-        }
+        let hint = if s.trackpad_zoom { "↕ zoom\n↔ pan" } else { "fingers tune" };
+        ui.painter().text(
+            pos2(sec.right() - 12.0, r1.center().y),
+            Align2::RIGHT_CENTER,
+            hint,
+            egui::FontId::proportional(10.0),
+            c32(skin.dim()),
+        );
         y = sec.bottom() + 16.0;
     }
 
@@ -874,9 +878,102 @@ fn short_map(label: &str) -> &str {
 // MARK: The receiver section, under the display
 
 pub const RX_H: f32 = 112.0;
+/// The view bar above the receiver section.
+pub const VIEW_H: f32 = 46.0;
 
-pub fn receiver(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radio, changed: &mut bool) {
-    faceplate(skin, rect, 31);
+/// The view bar, always in reach: the span, FULL, zoom out and in, a long zoom fader, and CENTRE.
+pub fn view_bar(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, changed: &mut bool) {
+    let full = span(s);
+    let (vstart, vspan) = view(s);
+    let h = 30.0;
+    let y = rect.top() + 12.0;
+    let mut x = rect.left() + 22.0;
+    // Zoom round the VFO while it is in view (it stays where it is), else round the middle.
+    let around = if s.vfo_hz >= vstart && s.vfo_hz <= vstart + vspan { s.vfo_hz } else { vstart + vspan / 2.0 };
+
+    // The span, as on a VFD.
+    let readout = Rect::from_min_size(pos2(x, y), vec2(168.0, h));
+    controls::well(skin, readout, 6.0, 6.0);
+    let p = ui.painter();
+    let ink = c32(skin.pal.vfd);
+    p.text(pos2(readout.left() + 10.0, readout.center().y), Align2::LEFT_CENTER, freq::span(vspan), egui::FontId::monospace(13.0), ink);
+    p.text(
+        pos2(readout.right() - 10.0, readout.center().y),
+        Align2::RIGHT_CENTER,
+        format!("×{}", trim_zoom(full / vspan)),
+        egui::FontId::monospace(11.0),
+        c32a(skin.pal.vfd, 0.65),
+    );
+    x = readout.right() + 12.0;
+
+    let button_at = |x: &mut f32, w: f32| {
+        let r = Rect::from_min_size(pos2(*x, y), vec2(w, h));
+        *x += w + 8.0;
+        r
+    };
+    if button(ui, skin, Id::unique("view full"), button_at(&mut x, 64.0), "FULL", s.view.is_none(), ButtonStyle::Led)
+        .on_hover_text("the whole span (0, or double-click the display)")
+        .clicked()
+    {
+        s.view = None;
+        *changed = true;
+    }
+    if button(ui, skin, Id::unique("view out"), button_at(&mut x, 40.0), "−", false, ButtonStyle::Led)
+        .on_hover_text("zoom out (X)")
+        .clicked()
+    {
+        display::zoom(s, 2.0, around);
+        *changed = true;
+    }
+    // CENTRE and + sit at the right; the fader takes what is between.
+    let ctr = Rect::from_min_size(pos2(rect.right() - 22.0 - 92.0, y), vec2(92.0, h));
+    let zin = Rect::from_min_size(pos2(ctr.left() - 8.0 - 40.0, y), vec2(40.0, h));
+    let fr = Rect::from_min_max(pos2(x + 4.0, y), pos2(zin.left() - 12.0, y + h));
+    let mut z = (full / vspan).log2();
+    let resp = fader(ui, skin, Id::unique("view zoom"), fr, &mut z, 0.0, 12.0, false);
+    if resp.double_clicked() {
+        s.view = None;
+        *changed = true;
+    } else if resp.changed() {
+        let width = full / 2f64.powf(z);
+        display::zoom(s, width / vspan, around);
+        *changed = true;
+    }
+    resp.on_hover_text("zoom: drag, or the wheel; double-click for the whole span.\nOn the display, two fingers up and down zoom too.");
+    for (i, label) in ["1", "4", "16", "64", "256", "1K", "4K"].iter().enumerate() {
+        let f = i as f32 * 2.0 / 12.0;
+        let cap = fr.height() * 0.52;
+        let tx = fr.left() + cap * 0.5 + (fr.width() - cap) * f;
+        skin.silk(p, pos2(tx, fr.bottom() + 1.0), Align2::CENTER_TOP, label, 6.5, skin.dim());
+    }
+    if button(ui, skin, Id::unique("view in"), zin, "+", false, ButtonStyle::Led).on_hover_text("zoom in (Z)").clicked() {
+        display::zoom(s, 0.5, around);
+        *changed = true;
+    }
+    if button(ui, skin, Id::unique("view centre"), ctr, "CENTRE", false, ButtonStyle::Led)
+        .on_hover_text("put the VFO in the middle (C)")
+        .clicked()
+    {
+        display::centre(s);
+        *changed = true;
+    }
+}
+
+/// `2`, `4.5`, `128`, `1.2K`.
+fn trim_zoom(z: f64) -> String {
+    if z >= 1000.0 {
+        format!("{:.1}K", z / 1000.0)
+    } else if z >= 10.0 {
+        format!("{z:.0}")
+    } else {
+        format!("{z:.1}").trim_end_matches(".0").to_string()
+    }
+}
+
+/// The receiver section, at the bottom of `plate` (the faceplate it shares with the view bar).
+pub fn receiver(ui: &Ui, skin: &mut Skin, plate: Rect, s: &mut Settings, radio: &Radio, changed: &mut bool) {
+    faceplate(skin, plate, 31);
+    let rect = Rect::from_min_max(pos2(plate.left(), plate.bottom() - RX_H), plate.max);
     let top = rect.top() + 16.0;
     let h = rect.height() - 24.0;
     let cell_h = h - 8.0;

@@ -36,7 +36,7 @@ const USAGE: &str = "Usage: subfloor [options]
   --seconds S            Run this long before the screenshot (default 4)
   --pointer X,Y          Put the pointer here for the screenshot (points)
   --event T:KIND:ARGS    Scripted input for screenshots, T seconds in: click:X,Y  drag:X1,Y1,X2,Y2
-                         wheel:X,Y,N  zoom:X,Y,N (Ctrl+wheel)  key:NAME or key:shift+NAME (repeatable)
+                         wheel:X,Y,N  zoom:X,Y,N (Ctrl+wheel)  swipe:X,Y,DX,DY (trackpad)  key:NAME or key:shift+NAME (repeatable)
   --probe-rsp            Report what the SDRplay API sees (service, version, devices), then exit
   --print-bandplan       Print the built-in band plan (to copy to ~/.config/subfloor/bandplan.toml)
   --version              Print the version
@@ -119,6 +119,17 @@ impl Scripted {
                     phase: egui::TouchPhase::Move,
                     source: egui::MouseWheelSource::Wheel,
                     modifiers,
+                });
+            }
+            // Two fingers on a trackpad: smooth scrolling, in points.
+            "swipe" if a.len() >= 4 && crossed(self.at) => {
+                out.push(Event::PointerMoved(pos2(a[0], a[1])));
+                out.push(Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(a[2], a[3]),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: Modifiers::NONE,
                 });
             }
             "key" => {

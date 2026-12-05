@@ -146,13 +146,31 @@ The panel right of the display has six tabs. A lamp on a tab shows it has someth
 | Tab | What it holds | Key |
 | --- | --- | --- |
 | **RADIO** | The RSP's front end (LNA, IF gain, hardware AGC, PPM, Bias-T, notches, antenna), sampling, a DEVICE readout of input rate, gain and overload, and CONNECT (rigctl, DIGI OUT). Its lamp lights red on overload. | |
-| **DISPLAY** | FFT size, window, colours, speed, averaging, levels, the zoom, and the overlays: band plan, flags, time marks, ITU region and colour depth. | |
+| **DISPLAY** | FFT size, window, colours, speed, averaging, levels, the trackpad, and the overlays: band plan, flags, time marks, ITU region and colour depth. | |
 | **LIST** | The bookmarks, by group. | K |
 | **SCAN** | The scanner: bookmarks or a range, its timing, and lockouts. Its lamp is blue while scanning, green on a signal. | S starts |
 | **REC** | Recording, its formats and timing, and the recordings. Its lamp is red while recording, yellow while AUTO waits. | O |
 | **DECODE** | The digital-mode decoder and what it has decoded. Its lamp is green while it runs. | D |
 
 Pressing K, O or D again goes back to the tab you were on. The open tab is remembered.
+
+## The view bar
+
+The bar between the display and the receiver section is always there:
+
+- **The span** shows what the display covers, and the zoom (×1 is the whole span).
+- **FULL** shows the whole span (also **0**, or a double-click on the display).
+- **−** and **+** halve and double the zoom (also **X** and **Z**).
+- **The fader** zooms from ×1 to ×4096. Drag it or turn the wheel over it; double-click it for the
+  whole span.
+- **CENTRE** (**C**) puts the VFO in the middle of the span and of the view.
+
+Zooming keeps the VFO where it is on the screen while it is in view.
+
+**Trackpad.** Two fingers up and down on the display zoom in and out round the pointer, and
+sideways pan. Each swipe sticks to the direction it started in. On the DISPLAY tab, **INVERT**
+swaps the zoom's direction, and **SWIPE ZOOMS** off makes two fingers tune instead, like a mouse
+wheel. A mouse wheel always tunes (Ctrl+wheel zooms).
 
 ## The display's overlays
 
@@ -296,6 +314,7 @@ The **CONNECT** section of the RADIO tab links SubFloor to WSJT-X, fldigi, JS8Ca
 |---|---|
 | Click the spectrum or waterfall | tune |
 | Wheel | tune by the step; **Ctrl+wheel** zooms |
+| Two fingers on a trackpad | up/down zoom, sideways pan |
 | Drag | pan (at full span, drags the band like a dial) |
 | Drag a passband edge | set the bandwidth |
 | Drag the scale strip | resize spectrum and waterfall |
@@ -304,7 +323,7 @@ The **CONNECT** section of the RADIO tab links SubFloor to WSJT-X, fldigi, JS8Ca
 | Click a bookmark flag | tune it |
 | Knobs | drag up/down (Shift: fine), wheel, double-click to reset |
 | Frequency digits | wheel or drag a digit; click to type (`14.074`, `7074k`, `+5k`) |
-| Keys | Space run/stop · ←/→ step · ↑/↓ ten steps · , and . half a span · F frequency · M mode · [ ] bandwidth · −/= volume · U mute · Q squelch · N noise reduction · Z/X/0 zoom · P peak · V persistence · A auto levels · B bookmark · K LIST tab · S scan · Shift+S skip · L band plan · T time marks · R record audio · Shift+R record IQ · O REC tab · D DECODE tab · I stats · ? keys |
+| Keys | Space run/stop · ←/→ step · ↑/↓ ten steps · , and . half a span · F frequency · M mode · [ ] bandwidth · −/= volume · U mute · Q squelch · N noise reduction · Z/X/0 zoom · C centre · P peak · V persistence · A auto levels · B bookmark · K LIST tab · S scan · Shift+S skip · L band plan · T time marks · R record audio · Shift+R record IQ · O REC tab · D DECODE tab · I stats · ? keys |
 | Status strip | click **STATS** or **KEYS** (no function keys needed on a MacBook) |
 
 Settings are saved in `~/.config/subfloor/native.toml`.

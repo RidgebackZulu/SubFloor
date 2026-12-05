@@ -398,9 +398,12 @@ impl App {
             let top = Rect::from_min_size(screen.min, vec2(screen.width(), panel::TOP_H));
             let status = Rect::from_min_max(pos2(screen.left(), screen.bottom() - panel::STATUS_H), screen.max);
             let side = Rect::from_min_max(pos2(screen.right() - panel::SIDE_W, top.bottom()), pos2(screen.right(), status.top()));
-            let rx = Rect::from_min_max(pos2(screen.left(), status.top() - panel::RX_H), pos2(side.left(), status.top()));
+            // The receiver and, above it, the view bar share one faceplate.
+            let rx = Rect::from_min_max(pos2(screen.left(), status.top() - panel::RX_H - panel::VIEW_H), pos2(side.left(), status.top()));
+            let view_bar = Rect::from_min_size(rx.min, vec2(rx.width(), panel::VIEW_H));
             let disp = Rect::from_min_max(pos2(screen.left() + 8.0, top.bottom() + 8.0), pos2(side.left() - 8.0, rx.top() - 6.0));
             panel::receiver(ui, &mut skin, rx, settings, radio, &mut changed);
+            panel::view_bar(ui, &mut skin, view_bar, settings, &mut changed);
             panel::top(ui, &mut skin, top, settings, radio, &mut changed);
             panel::status(ui, &mut skin, status, settings, radio, &theme_name, fps, &mut show_help);
             let transport_rect = ui::recordings::transport_rect(disp);
@@ -726,6 +729,7 @@ fn keyboard(
             Key::Z => display::zoom(s, 0.5, s.vfo_hz),
             Key::X => display::zoom(s, 2.0, s.vfo_hz),
             Key::Num0 => s.view = None,
+            Key::C => display::centre(s),
             Key::P => s.peak_hold = !s.peak_hold,
             Key::Q => s.squelch_on = !s.squelch_on,
             Key::N => s.nr_on = !s.nr_on,
@@ -785,7 +789,8 @@ fn help_overlay(ui: &egui::Ui, skin: &Skin, disp: Rect) {
         ("− = U", "volume down / up, mute"),
         ("Q N", "squelch, noise reduction"),
         ("[ ]", "narrower / wider bandwidth"),
-        ("Z X 0", "zoom in / out / whole span"),
+        ("Z X 0 C", "zoom in / out / whole span / centre the VFO"),
+        ("Two fingers", "on a trackpad: up/down zoom, sideways pan"),
         ("P V A", "peak hold / persistence / auto levels"),
         ("B", "bookmark the VFO (opens it in LIST)"),
         ("K O D", "the LIST, REC and DECODE tabs (again: back)"),

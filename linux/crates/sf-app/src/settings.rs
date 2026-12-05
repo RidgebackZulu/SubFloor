@@ -251,6 +251,10 @@ pub struct Settings {
     pub digi_target: String,
     pub digi_level: f64,
     pub scan: crate::scanner::ScanSettings,
+    /// Two fingers on a trackpad zoom (up and down) and pan (sideways) the display.
+    pub trackpad_zoom: bool,
+    /// Zoom the other way round.
+    pub trackpad_invert: bool,
 }
 
 impl Default for Settings {
@@ -330,6 +334,8 @@ impl Default for Settings {
             digi_target: "cable".into(),
             digi_level: 0.7,
             scan: Default::default(),
+            trackpad_zoom: true,
+            trackpad_invert: false,
         }
     }
 }
