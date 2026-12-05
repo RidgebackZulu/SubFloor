@@ -8,6 +8,7 @@ pub mod display;
 pub mod freq;
 pub mod panel;
 pub mod recordings;
+pub mod scan;
 pub mod side;
 
 use crate::theme::{Theme, luminance, mix, scale};

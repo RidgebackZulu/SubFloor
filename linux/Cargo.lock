@@ -2256,7 +2256,7 @@ dependencies = [
 
 [[package]]
 name = "sf-app"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "bytemuck",
  "egui",
@@ -2277,21 +2277,22 @@ dependencies = [
 
 [[package]]
 name = "sf-audio"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "libloading 0.9.1",
+ "serde_json",
 ]
 
 [[package]]
 name = "sf-dsp"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "rustfft",
 ]
 
 [[package]]
 name = "sf-gfx"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "bytemuck",
  "egui-wgpu",
@@ -2301,7 +2302,7 @@ dependencies = [
 
 [[package]]
 name = "sf-modem"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "cc",
  "rustfft",
@@ -2311,7 +2312,7 @@ dependencies = [
 
 [[package]]
 name = "sf-record"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "claxon",
  "serde",
@@ -2320,7 +2321,7 @@ dependencies = [
 
 [[package]]
 name = "sf-sdrplay"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "libloading 0.9.1",
  "sf-dsp",

@@ -39,7 +39,20 @@ practice. The Mac app is not affected.
     decoders.
   - A decoder panel, labels on the waterfall and spectrum, and a decode log.
   - RTTY stays identify-only, as in the Mac app.
-- **Next:** auto-ID (porting the Mac's SignalClassifier), then M6 integration.
+- **M6 is built:**
+  - A `rigctld`-compatible server (Hamlib's network protocol, port 4532), checked against Hamlib's
+    own `rigctl` client.
+  - A second audio output for digital-mode programs, into a "SubFloor Cable" null sink made while
+    it plays, or any sound device.
+  - A squelch-stop scanner over bookmark groups or a range, with listen, hang, dwell, hold, skip
+    and lockouts.
+  - A tabbed side panel holding the bookmarks, recordings, decoder and scanner.
+  - A PKGBUILD (`makepkg -si` from the checkout) and an AUR `subfloor-git` package. The binary is
+    now `subfloor`.
+  - The Swift web port (`Sources/SubFloorLinux`, its CPulse shim, its tests and `scripts/linux`) is
+    retired. The Accelerate and simd shims stay, so the shared Swift modules still build and test
+    on Linux as the reference for the Rust ports.
+- **Next:** auto-ID (porting the Mac's SignalClassifier) and RTTY, then M7.
 
 ## 1. Why rewrite, and what "done" looks like
 

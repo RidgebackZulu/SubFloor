@@ -123,6 +123,7 @@ impl Radio {
         let mut lc = ListenConfig::from(s);
         lc.hw = format!("SDRplay {}", self.model().name());
         self.listener.set(lc);
+        self.listener.set_digi(s.digi_on.then_some(s.digi_target.as_str()), s.digi_level as f32);
         // While a file plays, the radio is left as it was.
         if self.playback.is_some() {
             self.demo.running.store(false, Ordering::Relaxed);

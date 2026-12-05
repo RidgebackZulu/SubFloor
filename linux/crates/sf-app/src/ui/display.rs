@@ -24,6 +24,8 @@ pub struct Overlays<'a> {
     pub row_times: &'a VecDeque<f64>,
     /// Parts of the display under other panels: the pointer there is not the display's.
     pub covered: Vec<Rect>,
+    /// The scanner's badge: its text, and whether it is stopped on a signal.
+    pub scan: Option<(String, bool)>,
 }
 
 /// The band plan strip's height, points.
@@ -519,7 +521,14 @@ pub fn show(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, radio: &Radi
         );
     }
     // Recording and playback, top left.
-    draw_badges(&painter, skin, radio, s, pos2(spec.left() + if radio.overloaded() { 132.0 } else { 44.0 }, spec.top() + 6.0));
+    draw_badges(
+        &painter,
+        skin,
+        radio,
+        s,
+        ov.scan.as_ref(),
+        pos2(spec.left() + if radio.overloaded() { 132.0 } else { 44.0 }, spec.top() + 6.0),
+    );
 
     // Why the RSP is not running, and what to do about it.
     if let Some((reason, fix)) = notice(s, radio) {
@@ -817,7 +826,7 @@ fn pill(ui: &Ui, skin: &Skin, painter: &egui::Painter, id: Id, x: &mut f32, y: f
 }
 
 /// Small badges for what is being recorded or played.
-fn draw_badges(painter: &egui::Painter, skin: &Skin, radio: &Radio, s: &Settings, at: Pos2) {
+fn draw_badges(painter: &egui::Painter, skin: &Skin, radio: &Radio, s: &Settings, scan: Option<&(String, bool)>, at: Pos2) {
     use super::recordings::{clock, size};
     let pal = &skin.pal;
     let font = egui::FontId::new(9.5, egui::FontFamily::Name("label".into()));
@@ -844,6 +853,9 @@ fn draw_badges(painter: &egui::Painter, skin: &Skin, radio: &Radio, s: &Settings
     let iq = radio.listener.iq_rec.status();
     if iq.recording {
         badge(format!("● IQ  {}  {}", clock(iq.seconds), size(iq.bytes)), pal.red, true);
+    }
+    if let Some((text, signal)) = scan {
+        badge(text.clone(), if *signal { pal.green } else { pal.accent }, *signal);
     }
     if radio.playback.is_some() {
         badge("▶ PLAYING A FILE".into(), pal.yellow, false);

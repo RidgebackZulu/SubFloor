@@ -122,8 +122,13 @@ pub struct Listener {
     pub hold: Arc<AtomicBool>,
     pub audio_rec: Arc<Recorder>,
     pub iq_rec: Arc<Recorder>,
+    /// The second output, and where it goes.
+    digi: Digi,
+    play: bool,
     thread: Option<std::thread::JoinHandle<()>>,
 }
+
+type Digi = Arc<Mutex<Option<(String, Arc<AudioOut>)>>>;
 
 impl Listener {
     /// `modem`: where IQ goes for the decoders, and whether it is wanted.
@@ -143,7 +148,9 @@ impl Listener {
         let rec = config.lock().unwrap().rec.clone();
         let audio_rec = Arc::new(Recorder::new(rec.audio_setup()));
         let iq_rec = Arc::new(Recorder::new(rec.iq_setup(2e6)));
+        let digi: Digi = Arc::new(Mutex::new(None));
         let shared = Shared {
+            digi: digi.clone(),
             config: config.clone(),
             version: version.clone(),
             quit: quit.clone(),
@@ -156,7 +163,7 @@ impl Listener {
             modem,
         };
         let thread = std::thread::Builder::new().name("sf-receiver".into()).spawn(move || run(shared, input)).expect("receiver thread");
-        Self { config, version, quit, signal_db, squelch_open, audio, hold, audio_rec, iq_rec, thread: Some(thread) }
+        Self { config, version, quit, signal_db, squelch_open, audio, hold, audio_rec, iq_rec, digi, play, thread: Some(thread) }
     }
 
     pub fn set(&self, config: ListenConfig) {
@@ -166,6 +173,34 @@ impl Listener {
             *c = config;
             self.version.fetch_add(1, Ordering::Release);
         }
+    }
+
+    /// The second output: on to `target` ("cable", "default" or a sink's name), or off.
+    pub fn set_digi(&self, target: Option<&str>, level: f32) {
+        let mut d = self.digi.lock().unwrap();
+        if d.as_ref().map(|x| x.0.as_str()) != target {
+            let old = d.take();
+            *d = target.map(|t| {
+                let device = match t {
+                    "cable" => Some(sf_audio::sinks::CABLE.to_string()),
+                    "default" | "" => None,
+                    sink => Some(sink.to_string()),
+                };
+                (t.to_string(), Arc::new(AudioOut::start_to(self.play, "Digital", "digi", device)))
+            });
+            // Stopping waits for the sound server: not on the window's thread.
+            if let Some(old) = old {
+                std::thread::spawn(move || drop(old));
+            }
+        }
+        if let Some((_, a)) = d.as_ref() {
+            a.set_volume(level);
+        }
+    }
+
+    /// The second output's state (None while it is off).
+    pub fn digi_status(&self) -> Option<AudioStatus> {
+        self.digi.lock().unwrap().as_ref().map(|(_, a)| a.status())
     }
 
     pub fn audio_status(&self) -> AudioStatus {
@@ -200,6 +235,7 @@ struct Shared {
     hold: Arc<AtomicBool>,
     audio_rec: Arc<Recorder>,
     iq_rec: Arc<Recorder>,
+    digi: Digi,
     modem: (std::sync::mpsc::SyncSender<IqBlock>, Arc<AtomicBool>),
 }
 
@@ -282,6 +318,12 @@ fn run(sh: Shared, input: Rx<IqBlock>) {
             sh.audio_rec.auto(e);
         }
 
+        // The second output: before the mute, while running.
+        if current.running
+            && let Some((_, d)) = sh.digi.lock().unwrap().as_ref()
+        {
+            d.push(&out);
+        }
         if current.mute || !current.running {
             out.iter_mut().for_each(|v| *v = 0.0);
         }

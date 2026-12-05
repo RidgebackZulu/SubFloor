@@ -110,18 +110,20 @@ pub enum SideTab {
     Radio,
     Display,
     List,
+    Scan,
     Rec,
     Decode,
 }
 
 impl SideTab {
-    pub const ALL: [SideTab; 5] = [Self::Radio, Self::Display, Self::List, Self::Rec, Self::Decode];
+    pub const ALL: [SideTab; 6] = [Self::Radio, Self::Display, Self::List, Self::Scan, Self::Rec, Self::Decode];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Radio => "RADIO",
             Self::Display => "DISPLAY",
             Self::List => "LIST",
+            Self::Scan => "SCAN",
             Self::Rec => "REC",
             Self::Decode => "DECODE",
         }
@@ -237,6 +239,18 @@ pub struct Settings {
     pub decoder: Option<sf_modem::ModeId>,
     /// The side panel's open tab.
     pub side_tab: SideTab,
+    // Links to other programs.
+    /// The rigctld-compatible server.
+    pub rigctl_on: bool,
+    pub rigctl_port: u16,
+    /// Listen on every interface, not only this computer's.
+    pub rigctl_any: bool,
+    /// The second audio output, for digital-mode programs: before the mute, at its own level.
+    pub digi_on: bool,
+    /// Where it goes: "cable" (SubFloor's virtual cable), "default", or a sink's name.
+    pub digi_target: String,
+    pub digi_level: f64,
+    pub scan: crate::scanner::ScanSettings,
 }
 
 impl Default for Settings {
@@ -309,6 +323,13 @@ impl Default for Settings {
             auto_timing: AutoTiming::default(),
             decoder: None,
             side_tab: SideTab::Radio,
+            rigctl_on: false,
+            rigctl_port: crate::rigctl::DEFAULT_PORT,
+            rigctl_any: false,
+            digi_on: false,
+            digi_target: "cable".into(),
+            digi_level: 0.7,
+            scan: Default::default(),
         }
     }
 }

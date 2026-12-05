@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+pub mod sinks;
+
 pub const RATE: u32 = 48_000;
 /// One write: 10 ms.
 const CHUNK: usize = 480;
@@ -128,6 +130,11 @@ pub struct AudioStatus {
 }
 
 struct Shared {
+    /// The stream's name in the mixer, and the word its log lines start with.
+    stream: String,
+    tag: &'static str,
+    /// The sink to play to (None: the default output), or `sinks::CABLE` for SubFloor's own.
+    device: Option<String>,
     queue: Mutex<VecDeque<f32>>,
     quit: AtomicBool,
     playing: AtomicBool,
@@ -170,7 +177,16 @@ impl AudioOut {
     /// Starts the playback thread. With `enabled` false (tests, headless runs) audio is accepted
     /// and thrown away.
     pub fn start(enabled: bool) -> Self {
+        Self::start_to(enabled, "Receiver", "audio", None)
+    }
+
+    /// An output named `stream` in the mixer, to `device` (a sink's name; None: the default
+    /// output; `sinks::CABLE`: SubFloor's virtual cable, made when needed and removed after).
+    pub fn start_to(enabled: bool, stream: &str, tag: &'static str, device: Option<String>) -> Self {
         let shared = Arc::new(Shared {
+            stream: stream.to_string(),
+            tag,
+            device,
             queue: Mutex::new(VecDeque::with_capacity(OVERFULL * 2)),
             quit: AtomicBool::new(false),
             playing: AtomicBool::new(false),
@@ -186,7 +202,7 @@ impl AudioOut {
         });
         let thread = enabled.then(|| {
             let s = shared.clone();
-            std::thread::Builder::new().name("sf-audio".into()).spawn(move || run(s)).expect("audio thread")
+            std::thread::Builder::new().name(format!("sf-{tag}")).spawn(move || run(s)).expect("audio thread")
         });
         if !enabled {
             *shared.error.lock().unwrap() = Some("audio off".into());
@@ -211,7 +227,7 @@ impl AudioOut {
             && !self.shared.stall_logged.swap(true, Ordering::Relaxed)
         {
             log(
-                self.shared.epoch,
+                &self.shared,
                 &format!(
                     "the sound server has taken no audio for {:.1} s: its output device is not running (asleep or stuck)",
                     idle as f32 / 1000.0
@@ -250,12 +266,35 @@ impl Drop for AudioOut {
 }
 
 /// A line on stderr, with the time since the audio thread started.
-fn log(start: std::time::Instant, what: &str) {
-    eprintln!("subfloor: audio {:6.2} s: {what}", start.elapsed().as_secs_f32());
+fn log(s: &Shared, what: &str) {
+    eprintln!("subfloor: {} {:6.2} s: {what}", s.tag, s.epoch.elapsed().as_secs_f32());
 }
 
 fn run(s: Arc<Shared>) {
-    let start = s.epoch;
+    // SubFloor's virtual cable, made for this output (and removed when it stops).
+    let mut cable_module = None;
+    if s.device.as_deref() == Some(sinks::CABLE) {
+        match sinks::ensure_cable() {
+            Ok(m) => {
+                cable_module = m;
+                if m.is_some() {
+                    log(&s, "made the SubFloor Cable sink (its monitor is the input for other programs)");
+                }
+            }
+            Err(e) => {
+                log(&s, &e);
+                *s.error.lock().unwrap() = Some(e);
+                return;
+            }
+        }
+    }
+    play(&s);
+    if let Some(m) = cable_module {
+        sinks::remove_cable(m);
+    }
+}
+
+fn play(s: &Arc<Shared>) {
     let pulse = match Pulse::load() {
         Ok(p) => p,
         Err(e) => {
@@ -264,7 +303,8 @@ fn run(s: Arc<Shared>) {
         }
     };
     let app = CString::new("SubFloor").unwrap();
-    let stream = CString::new("Receiver").unwrap();
+    let stream = CString::new(s.stream.as_str()).unwrap_or_default();
+    let device = s.device.as_deref().map(|d| CString::new(d).unwrap_or_default());
     let spec = SampleSpec { format: PA_SAMPLE_FLOAT32LE, rate: RATE, channels: 1 };
     // 100 ms in the server: still immediate enough when tuning, and long enough for output devices
     // with long periods. A MacBook's T2 speakers were attached to a 40 ms stream only after 14 s to
@@ -284,7 +324,7 @@ fn run(s: Arc<Shared>) {
     let mut heard = false;
     while !s.quit.load(Ordering::Relaxed) {
         let mut err: c_int = 0;
-        log(start, "connecting to the sound server");
+        log(s, "connecting to the sound server");
         s.connecting.store(true, Ordering::Relaxed);
         let asked = std::time::Instant::now();
         let handle = unsafe {
@@ -292,7 +332,7 @@ fn run(s: Arc<Shared>) {
                 std::ptr::null(),
                 app.as_ptr(),
                 PA_STREAM_PLAYBACK,
-                std::ptr::null(),
+                device.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
                 stream.as_ptr(),
                 &spec,
                 std::ptr::null(),
@@ -303,14 +343,14 @@ fn run(s: Arc<Shared>) {
         s.connecting.store(false, Ordering::Relaxed);
         if handle.is_null() {
             let e = format!("no sound server ({})", pulse.describe(err));
-            log(start, &e);
+            log(s, &e);
             *s.error.lock().unwrap() = Some(e);
             s.playing.store(false, Ordering::Relaxed);
             std::thread::sleep(Duration::from_secs(2));
             continue;
         }
         log(
-            start,
+            s,
             &format!(
                 "connected with a {buffer_ms} ms buffer (the server took {:.2} s to accept the stream)",
                 asked.elapsed().as_secs_f32()
@@ -355,18 +395,18 @@ fn run(s: Arc<Shared>) {
             let now = s.now_ms();
             let waited = now.saturating_sub(s.last_write_ms.swap(now, Ordering::Relaxed));
             if waited >= STALL_MS {
-                log(start, &format!("the sound server took audio again after {:.1} s", waited as f32 / 1000.0));
+                log(s, &format!("the sound server took audio again after {:.1} s", waited as f32 / 1000.0));
                 s.stall_logged.store(false, Ordering::Relaxed);
             }
             if ok < 0 {
                 let e = format!("sound server went away ({})", pulse.describe(werr));
-                log(start, &e);
+                log(s, &e);
                 *s.error.lock().unwrap() = Some(e);
                 break;
             }
             if !heard && chunk.iter().any(|v| *v != 0.0) {
                 heard = true;
-                log(start, "first sound sent to the server");
+                log(s, "first sound sent to the server");
             }
             // Watch the server's latency; drop a backlog if one builds up.
             if checked.elapsed() >= Duration::from_millis(500)
@@ -381,20 +421,20 @@ fn run(s: Arc<Shared>) {
                     if ms < 1.0 {
                         let since = *unattached_since.get_or_insert_with(std::time::Instant::now);
                         if !unattached_logged && since.elapsed() >= Duration::from_secs(2) {
-                            log(start, "the server is taking audio but playing it nowhere yet: no output device is attached to the stream");
+                            log(s, "the server is taking audio but playing it nowhere yet: no output device is attached to the stream");
                             unattached_logged = true;
                         }
                         s.unattached.store(since.elapsed() >= Duration::from_secs(2), Ordering::Relaxed);
                     } else if let Some(since) = unattached_since.take() {
                         if unattached_logged {
-                            log(start, &format!("an output device was attached after {:.1} s", since.elapsed().as_secs_f32()));
+                            log(s, &format!("an output device was attached after {:.1} s", since.elapsed().as_secs_f32()));
                         }
                         unattached_logged = false;
                         s.unattached.store(false, Ordering::Relaxed);
                     }
                     // Logged when it moves a lot, at most every 5 s.
                     if logged_ms.is_nan() || ((ms - logged_ms).abs() >= 200.0 && logged_at.elapsed() >= Duration::from_secs(5)) {
-                        log(start, &format!("the server's latency is {ms:.0} ms"));
+                        log(s, &format!("the server's latency is {ms:.0} ms"));
                         logged_ms = ms;
                         logged_at = std::time::Instant::now();
                     }
@@ -402,7 +442,7 @@ fn run(s: Arc<Shared>) {
                     if high >= 2
                         && let Some(flush) = pulse.flush
                     {
-                        log(start, &format!("the server held {ms:.0} ms of audio: dropping the backlog"));
+                        log(s, &format!("the server held {ms:.0} ms of audio: dropping the backlog"));
                         let mut ferr: c_int = 0;
                         unsafe { flush(handle, &mut ferr) };
                         high = 0;

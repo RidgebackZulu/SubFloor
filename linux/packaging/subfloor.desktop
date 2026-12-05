@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SubFloor
+GenericName=SDR Receiver
+Comment=SDRplay receiver with a GPU-drawn spectrum and waterfall, decoders and recording
+Exec=subfloor
+Icon=subfloor
+Terminal=false
+Categories=AudioVideo;Audio;Network;HamRadio;
+Keywords=sdr;radio;sdrplay;rsp;waterfall;ham;ft8;wspr;scanner;
+StartupWMClass=subfloor

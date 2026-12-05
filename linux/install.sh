@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds the native SubFloor (M0 preview) and installs it for you, beside the current Linux version:
-#   ~/.local/bin/subfloor-native, plus a "SubFloor (native)" launcher entry.
+# Builds SubFloor and installs it for you: ~/.local/bin/subfloor, with a launcher entry. The
+# earlier Linux version (the web one) and the native preview's files are replaced.
+# (For a pacman package instead: cd linux/packaging && makepkg -si)
 #
 #   linux/install.sh            build and install
 #   linux/install.sh --no-deps  skip pacman
@@ -43,24 +44,21 @@ say "Building (release; a few minutes the first time)"
 (cd "$here" && cargo build --release --locked -p sf-app)
 
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
+
+# What earlier versions left: the web version (scripts/linux/install.sh) and the native preview.
+if [[ -d "$prefix/lib/subfloor" || -e "$data/applications/subfloor-native.desktop" || -e "$prefix/bin/subfloor-native" ]]; then
+    say "Removing the earlier SubFloor (settings, bookmarks and recordings stay)"
+    pkill -x subfloor 2>/dev/null || true
+    rm -rf "$prefix/lib/subfloor"
+    rm -f "$prefix/bin/subfloor" "$prefix/bin/subfloor-native" "$data/applications/subfloor-native.desktop"
+fi
+
 mkdir -p "$prefix/bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
-install -m 755 "$here/target/release/subfloor-native" "$prefix/bin/subfloor-native"
-install -m 644 "$here/../Sources/SubFloorLinux/Web/icon.svg" "$data/icons/hicolor/scalable/apps/subfloor.svg"
-cat > "$data/applications/subfloor-native.desktop" <<DESKTOP
-[Desktop Entry]
-Type=Application
-Name=SubFloor (native)
-GenericName=SDR Receiver
-Comment=SDRplay receiver, drawn on the GPU (preview)
-Exec=$prefix/bin/subfloor-native
-Icon=subfloor
-Terminal=false
-Categories=AudioVideo;Audio;Network;HamRadio;
-Keywords=sdr;radio;sdrplay;rsp;waterfall;ham;
-StartupWMClass=subfloor
-DESKTOP
+install -m 755 "$here/target/release/subfloor" "$prefix/bin/subfloor"
+install -m 644 "$here/packaging/subfloor.svg" "$data/icons/hicolor/scalable/apps/subfloor.svg"
+sed "s|^Exec=subfloor$|Exec=$prefix/bin/subfloor|" "$here/packaging/subfloor.desktop" > "$data/applications/subfloor.desktop"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$data/applications" || true
 
-say "Installed: $prefix/bin/subfloor-native  (launcher: SubFloor (native))"
-echo "    With the SDRplay API installed it opens your RSP; check with: subfloor-native --probe-rsp"
+say "Installed: $prefix/bin/subfloor  (launcher: SubFloor)"
+echo "    With the SDRplay API installed it opens your RSP; check with: subfloor --probe-rsp"
 case ":$PATH:" in *":$prefix/bin:"*) ;; *) warn "$prefix/bin is not on your PATH" ;; esac

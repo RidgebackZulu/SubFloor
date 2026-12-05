@@ -21,11 +21,10 @@ let cft8Settings: [CSetting] = [
 ]
 
 #if os(Linux)
-/// Linux (Omarchy, Arch and friends): Apple's Accelerate and simd are stood in for by the
-/// `LinuxShims` targets, which keep their module names so the shared sources build unchanged; the
-/// macOS app (SwiftUI, Metal, AVFoundation) is replaced by `subfloor`, a native engine with a web UI
-/// (Sources/SubFloorLinux). SDRplay support is built only when the SDRplay API's header is installed;
-/// without it `subfloor` runs on the demo signal and IQ files.
+/// Linux: the app there is the native Rust one in linux/. The shared Swift sources still build and
+/// test on Linux (they are the reference the Rust ports are checked against): Apple's Accelerate
+/// and simd are stood in for by the `LinuxShims` targets, which keep their module names so the
+/// sources build unchanged. SDRplayKit is built only when the SDRplay API's header is installed.
 let isLinux = true
 let hasSDRplay = FileManager.default.fileExists(atPath: "/usr/local/include/sdrplay_api.h")
 let shims: [Target.Dependency] = ["Accelerate", "simd"]
@@ -72,18 +71,7 @@ if isLinux {
         .target(name: "Accelerate", path: "Sources/LinuxShims/Accelerate",
                 cSettings: [.unsafeFlags(["-O3"])], linkerSettings: [.linkedLibrary("m")]),
         .target(name: "simd", path: "Sources/LinuxShims/simd"),
-        /// PulseAudio/PipeWire playback, loaded at run time (libpulse-simple), so the build needs no audio headers.
-        .target(name: "CPulse", path: "Sources/LinuxShims/CPulse", linkerSettings: [.linkedLibrary("dl")]),
-        .executableTarget(
-            name: "SubFloorLinux",
-            dependencies: ["DSPCore", "SubFloorCore", "Modems", "Recording", "SignalID", "CPulse"]
-                + (hasSDRplay ? ["SDRplayKit"] : []) + shims,
-            resources: [.copy("Web")],
-            swiftSettings: fastMath + (hasSDRplay ? [.define("SUBFLOOR_SDRPLAY")] : []),
-            linkerSettings: hasSDRplay ? sdrplayLinker : []),
-        .testTarget(name: "SubFloorLinuxTests", dependencies: ["SubFloorLinux", "DSPCore"] + shims),
     ]
-    products += [.executable(name: "subfloor", targets: ["SubFloorLinux"])]
 } else {
     targets += [
         .executableTarget(

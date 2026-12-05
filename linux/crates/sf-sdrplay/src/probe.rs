@@ -1,4 +1,4 @@
-//! A plain-text report of what the SDRplay API sees, for `subfloor-native --probe-rsp`.
+//! A plain-text report of what the SDRplay API sees, for `subfloor --probe-rsp`.
 
 use crate::api::Api;
 use crate::ffi;

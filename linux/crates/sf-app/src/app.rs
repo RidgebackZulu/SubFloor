@@ -10,6 +10,7 @@ use sf_gfx::colormap::Colormap;
 use sf_gfx::display::{DisplayParams, DisplayRenderer};
 use sf_gfx::wgpu;
 use sf_gfx::widgets::WidgetRenderer;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The smallest window, in points, the panel is laid out for at full size.
@@ -69,6 +70,13 @@ pub struct App {
     stash: Option<Tuning>,
     /// Why a recording could not be played.
     pub notice: Option<String>,
+    /// The rigctld-compatible server, while it is on.
+    rig: Option<crate::rigctl::RigServer>,
+    /// The sound server's outputs, listed in the background, and when they were last listed.
+    sinks: Arc<Mutex<(Vec<sf_audio::sinks::Sink>, Option<Instant>)>>,
+    pub scanner: crate::scanner::Scanner,
+    /// What the scanner's channels were made from.
+    scan_key: String,
 }
 
 /// The parts of the settings an IQ file takes over while it plays.
@@ -154,12 +162,134 @@ impl App {
             prev_tab: SideTab::Radio,
             stash: None,
             notice: None,
+            rig: None,
+            sinks: Arc::new(Mutex::new((Vec::new(), None))),
+            scanner: crate::scanner::Scanner::new(),
+            scan_key: String::new(),
         };
         if let Some(e) = &app.plan.error {
             eprintln!("subfloor: the band plan was not read, so the built-in one is used: {e}");
         }
         app.update_colormap(&gfx.queue);
         app
+    }
+
+    /// The scanner: its channels kept current, tuning by hand stops it, and it steps on.
+    fn scan(&mut self) {
+        use crate::scanner::{Channel, ScanSource};
+        let s = &self.settings;
+        let key = match s.scan.source {
+            ScanSource::Range => format!("range {} {} {}", s.scan.start_hz, s.scan.stop_hz, s.scan.step_hz),
+            ScanSource::Bookmarks => {
+                let mut k = format!("bookmarks {:?}", s.scan.skip_groups);
+                for b in &self.bookmarks.list {
+                    k.push_str(&format!(" {}{:?}{:?}", b.frequency_hz, b.group, b.mode));
+                }
+                k
+            }
+        };
+        if key != self.scan_key {
+            self.scan_key = key;
+            let channels: Vec<Channel> = match s.scan.source {
+                ScanSource::Range => crate::scanner::range(s.scan.start_hz, s.scan.stop_hz, s.scan.step_hz),
+                ScanSource::Bookmarks => {
+                    let mut list: Vec<Channel> = self
+                        .bookmarks
+                        .list
+                        .iter()
+                        .filter(|b| !s.scan.skip_groups.contains(&ui::scan::group_key(b.group.as_deref())))
+                        .map(|b| Channel { hz: b.frequency_hz, mode: Some((b.mode, b.bandwidth_hz)), name: b.name.clone() })
+                        .collect();
+                    list.sort_by(|a, b| a.hz.total_cmp(&b.hz));
+                    list
+                }
+            };
+            // Carry on from where it is.
+            let at = self.scanner.channels.get(self.scanner.index).map(|c| c.hz);
+            self.scanner.index = at.and_then(|hz| channels.iter().position(|c| c.hz == hz)).unwrap_or(0);
+            self.scanner.channels = channels;
+            if self.scanner.running() && self.scanner.channels.is_empty() {
+                self.scanner.stop(Some("nothing to scan"));
+            }
+        }
+        if !self.scanner.running() {
+            return;
+        }
+        // A channel asked for from the panel or the keys (start, skip, lockout) is tuned first.
+        self.scan_tune();
+        if self.scanner.tuned_hz.is_some_and(|t| (t - self.settings.vfo_hz).abs() > 0.5) {
+            self.scanner.stop(Some("stopped: tuned by hand"));
+            return;
+        }
+        let now = crate::scanner::now();
+        let open = self.radio.listener.squelch_open.load(std::sync::atomic::Ordering::Relaxed);
+        self.scanner.tick(now, open, &self.settings.scan);
+        self.scan_tune();
+    }
+
+    /// Tunes the channel the scanner asked for, if any.
+    fn scan_tune(&mut self) {
+        let Some(c) = self.scanner.pending.take() else { return };
+        let s = &mut self.settings;
+        let centre = s.center_hz;
+        if let Some((mode, bw)) = c.mode {
+            s.mode = mode;
+            let (lo, hi) = mode.bandwidth_range();
+            s.bandwidth_hz = bw.clamp(lo, hi);
+        }
+        display::tune(s, c.hz);
+        // A retune of the radio takes longer to settle.
+        self.scanner.settle_s = if s.center_hz != centre { 0.25 } else { 0.0 };
+        self.scanner.tuned_hz = Some(s.vfo_hz);
+        self.radio.apply(&self.settings);
+        self.dirty_since.get_or_insert(Instant::now());
+    }
+
+    /// Links to other programs: the rigctl server is started, stopped and moved as the settings
+    /// say; what its clients asked for is applied, and the radio's state published to them.
+    fn links(&mut self) {
+        let s = &mut self.settings;
+        let want = s.rigctl_on.then_some((s.rigctl_port, s.rigctl_any));
+        let have = self.rig.as_ref().map(|r| (r.port, r.any));
+        if want != have {
+            self.rig = want.map(|(port, any)| crate::rigctl::RigServer::start(port, any, self.rig_state()));
+        }
+        let Some(rig) = &self.rig else { return };
+        let mut moved = false;
+        for c in rig.commands() {
+            let s = &mut self.settings;
+            match c {
+                crate::rigctl::RigCommand::SetFreq(hz) => display::tune(s, hz),
+                crate::rigctl::RigCommand::SetMode(mode, passband) => {
+                    s.mode = mode;
+                    let (lo, hi) = mode.bandwidth_range();
+                    s.bandwidth_hz = passband.unwrap_or(mode.default_bandwidth()).clamp(lo, hi);
+                }
+                crate::rigctl::RigCommand::SetVolume(v) => s.volume = v,
+            }
+            moved = true;
+        }
+        if moved {
+            self.radio.apply(&self.settings);
+            self.dirty_since.get_or_insert(Instant::now());
+        }
+        let state = self.rig_state();
+        if let Some(rig) = &self.rig {
+            rig.publish(state);
+        }
+    }
+
+    fn rig_state(&self) -> crate::rigctl::RigState {
+        let s = &self.settings;
+        let dbm = self.radio.level_db as f64 - 10.0 - self.radio.gain_db(s);
+        crate::rigctl::RigState {
+            freq_hz: s.vfo_hz,
+            mode: s.mode,
+            passband_hz: s.bandwidth_hz,
+            strength_db: (dbm + 73.0).round(),
+            af: s.volume,
+            alias: None,
+        }
     }
 
     fn update_colormap(&mut self, queue: &wgpu::Queue) {
@@ -208,6 +338,8 @@ impl App {
         }
         self.check_theme(&gfx.queue);
         self.radio.poll(&self.settings);
+        self.links();
+        self.scan();
 
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
         // The panel is laid out for at least DESIGN_W × DESIGN_H points; a smaller window (a tiled
@@ -233,13 +365,28 @@ impl App {
         let mut prev_tab = self.prev_tab;
         let mut actions: Vec<ui::recordings::Action> = Vec::new();
         let notice = self.notice.clone();
+        let rig_status = self.rig.as_ref().map(|r| r.status());
+        // The outputs are listed while the RADIO tab shows them, every 5 s, off the window's thread.
+        let sinks = {
+            let mut l = self.sinks.lock().unwrap();
+            if settings.side_tab == SideTab::Radio && l.1.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+                l.1 = Some(Instant::now());
+                let shared = self.sinks.clone();
+                std::thread::spawn(move || {
+                    let list = sf_audio::sinks::list();
+                    shared.lock().unwrap().0 = list;
+                });
+            }
+            l.0.clone()
+        };
         let plan = &self.plan;
         let bookmarks = &mut self.bookmarks;
+        let scanner = &mut self.scanner;
         let row_times = &self.row_times;
         let full = self.ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
             let mut add_bookmark = false;
-            keyboard(&ctx, settings, radio, &mut changed, &mut show_help, &mut prev_tab, &mut add_bookmark);
+            keyboard(&ctx, settings, radio, &mut changed, scanner, &mut show_help, &mut prev_tab, &mut add_bookmark);
             if add_bookmark {
                 ui::bookmarks::add_here(&ctx, settings, bookmarks, plan);
                 if settings.side_tab != SideTab::List {
@@ -261,12 +408,22 @@ impl App {
             if radio.playback.is_some() {
                 covered.push(transport_rect);
             }
-            let mut ov = display::Overlays { plan, bookmarks, row_times, covered };
+            let scan = scanner.running().then(|| {
+                let signal = matches!(scanner.state, crate::scanner::State::Stopped { .. } | crate::scanner::State::Hang { .. });
+                let what = match scanner.state {
+                    crate::scanner::State::Held => "HELD",
+                    _ if signal => "STOPPED",
+                    _ => "",
+                };
+                (format!("SCAN {what}").trim().to_string(), signal)
+            });
+            let mut ov = display::Overlays { plan, bookmarks, row_times, covered, scan };
             out = Some(display::show(ui, &mut skin, disp, settings, radio, &mut ov, &mut changed));
             if radio.playback.is_some() {
                 ui::recordings::transport(ui, &skin, transport_rect, radio, &mut actions);
             }
-            let extras = ui::side::Extras { bookmarks, plan, notice: notice.as_deref(), actions: &mut actions };
+            let links = ui::side::Links { rig: rig_status.clone(), sinks: &sinks };
+            let extras = ui::side::Extras { bookmarks, plan, notice: notice.as_deref(), actions: &mut actions, links, scanner };
             ui::side::show(ui, &mut skin, side, settings, radio, extras, &mut changed, &mut colormap_changed);
             if settings.show_perf {
                 perf_overlay(ui, &skin, disp, &perf_lines);
@@ -515,11 +672,13 @@ fn switch_tab(s: &mut Settings, prev: &mut SideTab, tab: SideTab) {
 }
 
 /// Keys that work anywhere except while typing.
+#[allow(clippy::too_many_arguments)]
 fn keyboard(
     ctx: &egui::Context,
     s: &mut Settings,
     radio: &crate::radio::Radio,
     changed: &mut bool,
+    scanner: &mut crate::scanner::Scanner,
     help: &mut bool,
     prev_tab: &mut SideTab,
     add_bookmark: &mut bool,
@@ -586,6 +745,12 @@ fn keyboard(
             Key::K => switch_tab(s, prev_tab, SideTab::List),
             Key::O => switch_tab(s, prev_tab, SideTab::Rec),
             Key::D => switch_tab(s, prev_tab, SideTab::Decode),
+            Key::S if shift => {
+                if scanner.running() {
+                    scanner.advance(crate::scanner::now(), &s.scan);
+                }
+            }
+            Key::S => ui::scan::toggle(s, scanner),
             Key::R if shift => panel::toggle_iq_recording(radio),
             Key::R => panel::toggle_audio_recording(radio),
             Key::L => s.show_bands = !s.show_bands,
@@ -624,6 +789,7 @@ fn help_overlay(ui: &egui::Ui, skin: &Skin, disp: Rect) {
         ("P V A", "peak hold / persistence / auto levels"),
         ("B", "bookmark the VFO (opens it in LIST)"),
         ("K O D", "the LIST, REC and DECODE tabs (again: back)"),
+        ("S ⇧S", "scan / skip to the next channel"),
         ("R ⇧R", "record audio / record IQ"),
         ("L T", "band plan / UTC time marks"),
         ("I", "performance figures (or click STATS below)"),

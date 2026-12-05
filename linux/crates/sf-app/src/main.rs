@@ -9,6 +9,8 @@ mod listen;
 mod modem;
 mod playback;
 mod radio;
+mod rigctl;
+mod scanner;
 mod settings;
 mod theme;
 mod ui;
@@ -25,7 +27,7 @@ use winit::window::{Window, WindowId};
 
 use egui_winit::winit;
 
-const USAGE: &str = "Usage: subfloor-native [options]
+const USAGE: &str = "Usage: subfloor [options]
 
   --set KEY=VALUE        Change a setting for this run (e.g. --set fft_size=16384)
   --screenshot FILE.png  Render without a window and save a picture, then exit

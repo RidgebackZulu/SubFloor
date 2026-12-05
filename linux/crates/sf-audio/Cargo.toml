@@ -7,3 +7,4 @@ description = "Audio out through PulseAudio or PipeWire (libpulse-simple, loaded
 
 [dependencies]
 libloading.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,58 @@
+# Maintainer: SubFloor <https://github.com/RidgebackZulu/SubFloor>
+
+pkgname=subfloor-git
+_name=SubFloor
+pkgver=0.6.0
+pkgrel=1
+pkgdesc="SDRplay receiver with a GPU-drawn spectrum and waterfall, decoders, recording, a scanner and rigctl"
+arch=('x86_64' 'aarch64')
+url="https://github.com/RidgebackZulu/SubFloor"
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'fontconfig' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'libpulse')
+makedepends=('cargo' 'git')
+optdepends=(
+    'libsdrplay: an SDRplay RSP (or the API installer from sdrplay.com)'
+    'vulkan-radeon: Vulkan for AMD graphics'
+    'vulkan-intel: Vulkan for Intel graphics'
+    'wsjtx: FT8 and WSPR with rig control and the SubFloor Cable'
+    'fldigi: digital modes with rig control and the SubFloor Cable'
+)
+provides=('subfloor')
+conflicts=('subfloor')
+options=('!lto')
+source=("$_name::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd "$_name/linux"
+    printf "%s.r%s.g%s" "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" \
+        "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+    cd "$_name/linux"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "$_name/linux"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    cargo build --frozen --release -p sf-app
+}
+
+check() {
+    cd "$_name/linux"
+    export RUSTUP_TOOLCHAIN=stable
+    # The DSP, recording and decoder crates (the app's own tests need a GPU).
+    cargo test --frozen --release -p sf-dsp -p sf-record -p sf-modem -p sf-audio
+}
+
+package() {
+    cd "$_name/linux"
+    install -Dm755 target/release/subfloor "$pkgdir/usr/bin/subfloor"
+    install -Dm644 packaging/subfloor.desktop "$pkgdir/usr/share/applications/subfloor.desktop"
+    install -Dm644 packaging/subfloor.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/subfloor.svg"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/subfloor/README.md"
+}

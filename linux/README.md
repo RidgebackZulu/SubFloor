@@ -1,31 +1,52 @@
-# SubFloor for Linux, native (preview)
+# SubFloor for Linux
 
-The ground-up Linux version of SubFloor: Rust, drawn entirely on the GPU (Vulkan through wgpu), as a
-native Wayland window made for Omarchy. The plan and its milestones are in
+The Linux version of SubFloor: Rust, drawn entirely on the GPU (Vulkan through wgpu), as a native
+Wayland window made for Omarchy. The plan and its milestones are in
 [docs/linux-native-plan.md](../docs/linux-native-plan.md).
 
-**Milestones M0–M5 are done: the display, the front panel, the RSP, listening, the display's
-overlays (band plan, bookmarks, time marks), recording, and the digital-mode decoders.** Without an RSP, a built-in demo band stands in: a realistic slice of
-9–19 MHz HF, generated as IQ.
+**Milestones M0–M6 are done:** the display, the front panel, the RSP, listening, the display's
+overlays (band plan, bookmarks, time marks), recording, the digital-mode decoders, and links to
+other programs (rigctl, a second audio output), the scanner and packaging. Without an RSP, a
+built-in demo band stands in: a realistic slice of 9–19 MHz HF, generated as IQ.
 
 ## Install on Omarchy
+
+As a pacman package (`subfloor`), built from this checkout:
+
+```bash
+cd linux/packaging
+makepkg -si
+```
+
+It needs `base-devel` and Rust (`sudo pacman -S --needed base-devel rust`). `pacman -R subfloor`
+removes it. `linux/packaging/aur/` holds `subfloor-git`, the same package for the AUR, which fetches
+the source from GitHub.
+
+Or into your home folder, without pacman:
 
 ```bash
 linux/install.sh
 ```
 
-The script:
+The script installs Rust and the Vulkan loader with pacman (plus a Vulkan driver if none is
+installed), builds a release binary, and installs `~/.local/bin/subfloor` with a **SubFloor**
+launcher entry. `linux/uninstall.sh` removes it.
 
-- installs Rust and the Vulkan loader with pacman, plus a Vulkan driver if none is installed;
-- builds a release binary;
-- installs `~/.local/bin/subfloor-native` with a **SubFloor (native)** launcher entry.
-
-It installs beside the current Linux version and doesn't replace it.
+Either way, the earlier Linux version (the one in a web page) is replaced: `linux/install.sh`
+removes it, and after `makepkg -si`, `linux/uninstall.sh` removes its leftovers in `~/.local`. Your
+bookmarks carry over.
 
 To run from the source tree instead:
 
 ```bash
 cd linux && cargo run --release
+```
+
+**Hyprland.** The window's class is `subfloor`. For example, to always open it on workspace 3
+(Hyprland 0.48 or later; check the class with `hyprctl clients`):
+
+```
+windowrule = workspace 3, class:^(subfloor)$
 ```
 
 ## What's in M0
@@ -58,7 +79,8 @@ cd linux && cargo run --release
 ## The RSP
 
 SubFloor loads the SDRplay API 3.15 when it starts. One build therefore runs with or without the
-API installed. Install the API with `scripts/linux/install.sh --with-sdrplay`.
+API installed. Install the API from [sdrplay.com](https://www.sdrplay.com/api/) (or the AUR's
+`libsdrplay`), then enable its service: `sudo systemctl enable --now sdrplay`.
 
 - **Source.** **RSP** (the default) streams from the RSP. While the RSP is unavailable, the demo
   band stands in, and a banner says why and what to do. **DEMO** always shows the demo band.
@@ -69,12 +91,12 @@ API installed. Install the API with `scripts/linux/install.sh --with-sdrplay`.
   on, the IF gain knob follows the gain reduction the RSP chooses.
 - **Hot-plug.** An unplugged RSP is noticed and the demo takes over. Plug it back in and it is picked
   up within a few seconds. The same goes for a stopped service.
-- **Diagnosis.** `subfloor-native --probe-rsp` reports what the API sees (service, version and
+- **Diagnosis.** `subfloor --probe-rsp` reports what the API sees (service, version and
   devices) without opening a window.
 
 ### Checklist for a first run with the RSP
 
-1. Run `subfloor-native --probe-rsp`. It should list the RSP and its serial number.
+1. Run `subfloor --probe-rsp`. It should list the RSP and its serial number.
 2. **Start.** The source lamp turns green with the model name, and the status strip shows the
    model and serial number.
 3. **Tune.** Click, use the dial, or turn a frequency digit. The waterfall moves at once and never
@@ -119,13 +141,14 @@ status strip show whether audio is playing and how much is buffered.
 
 ## The side panel
 
-The panel right of the display has five tabs. A lamp on a tab shows it has something going on.
+The panel right of the display has six tabs. A lamp on a tab shows it has something going on.
 
 | Tab | What it holds | Key |
 | --- | --- | --- |
-| **RADIO** | The RSP's front end (LNA, IF gain, hardware AGC, PPM, Bias-T, notches, antenna), sampling, and a DEVICE readout of input rate, gain and overload. Its lamp lights red on overload. | |
+| **RADIO** | The RSP's front end (LNA, IF gain, hardware AGC, PPM, Bias-T, notches, antenna), sampling, a DEVICE readout of input rate, gain and overload, and CONNECT (rigctl, DIGI OUT). Its lamp lights red on overload. | |
 | **DISPLAY** | FFT size, window, colours, speed, averaging, levels, the zoom, and the overlays: band plan, flags, time marks, ITU region and colour depth. | |
 | **LIST** | The bookmarks, by group. | K |
+| **SCAN** | The scanner: bookmarks or a range, its timing, and lockouts. Its lamp is blue while scanning, green on a signal. | S starts |
 | **REC** | Recording, its formats and timing, and the recordings. Its lamp is red while recording, yellow while AUTO waits. | O |
 | **DECODE** | The digital-mode decoder and what it has decoded. Its lamp is green while it runs. | D |
 
@@ -145,7 +168,7 @@ Three switches at the top right of the spectrum turn them on and off: **BANDS**,
   - To edit the plan, copy it out and change it there; your copy then replaces the built-in plan:
 
     ```bash
-    subfloor-native --print-bandplan > ~/.config/subfloor/bandplan.toml
+    subfloor --print-bandplan > ~/.config/subfloor/bandplan.toml
     ```
 
 - **Bookmarks** are flags on the spectrum. Click a flag to tune it; hover over it to see its notes.
@@ -229,6 +252,44 @@ and WSPR messages in UTC-aligned slots, and a CW beacon at 14.030 MHz, so you ca
 without a radio. RTTY is not decoded yet, as in the Mac app, and auto-ID (naming a signal's mode by
 itself) comes next.
 
+## Scanning
+
+The **SCAN** tab (**S** starts and stops it) steps through channels and stops where the squelch
+opens.
+
+- **What it scans.** **BOOKMARKS** scans your bookmarks in their own modes and bandwidths; click a
+  group to pass it over. **RANGE** scans from one frequency to another by a step (1 kHz to
+  100 kHz), in the current mode. **FROM VIEW** takes the range the display shows.
+- **Timing.**
+  - **LISTEN** is how long each channel is heard (250 ms by default; longer where the radio has to
+    retune).
+  - **HANG** is how long it waits for a reply after a signal ends.
+  - **DWELL** limits the stay on one signal (∞: as long as it lasts).
+  - **SQUELCH** is the receiver's squelch level, which decides what stops the scan. Starting a scan
+    turns the squelch on.
+- **While scanning.** **HOLD** stays on the channel. **SKIP** (Shift+S) moves on. **LOCKOUT**
+  passes the channel over from then on; the LOCKOUTS list takes it back. Tuning by hand stops the
+  scan.
+- **Readout.** The tab shows the channel, how long a signal has been open, the channels a second,
+  and where the scan is in the list. The display shows a SCAN badge while it runs.
+
+## Connecting other programs
+
+The **CONNECT** section of the RADIO tab links SubFloor to WSJT-X, fldigi, JS8Call and loggers.
+
+- **RIGCTL** runs a server that speaks Hamlib's `rigctld` protocol on `127.0.0.1:4532`.
+  - In the other program choose the rig **Hamlib NET rigctl**, the network server
+    `127.0.0.1:4532`, and PTT **None** (SubFloor only receives).
+  - It reads and sets the frequency and the mode (WSJT-X's PKTUSB is USB), reads the S-meter, and
+    sets the volume.
+  - The status shows how many programs are connected. `rigctl_port` and `rigctl_any = true` (to
+    listen on every interface, not only this computer) are in native.toml.
+- **DIGI OUT** is a second audio output: the receiver's audio before the mute, at its own
+  **LEVEL**, so you can silence the speakers and still feed a decoder.
+  - **SubFloor Cable (virtual)**, the default, makes a sink of that name while it plays. In WSJT-X
+    or fldigi choose the input **Monitor of SubFloor Cable**.
+  - **‹ ›** choose another output instead: the default one, or any sound device.
+
 ## Using it
 
 | | |
@@ -243,7 +304,7 @@ itself) comes next.
 | Click a bookmark flag | tune it |
 | Knobs | drag up/down (Shift: fine), wheel, double-click to reset |
 | Frequency digits | wheel or drag a digit; click to type (`14.074`, `7074k`, `+5k`) |
-| Keys | Space run/stop · ←/→ step · ↑/↓ ten steps · , and . half a span · F frequency · M mode · [ ] bandwidth · −/= volume · U mute · Q squelch · N noise reduction · Z/X/0 zoom · P peak · V persistence · A auto levels · B bookmark · K LIST tab · L band plan · T time marks · R record audio · Shift+R record IQ · O REC tab · D DECODE tab · I stats · ? keys |
+| Keys | Space run/stop · ←/→ step · ↑/↓ ten steps · , and . half a span · F frequency · M mode · [ ] bandwidth · −/= volume · U mute · Q squelch · N noise reduction · Z/X/0 zoom · P peak · V persistence · A auto levels · B bookmark · K LIST tab · S scan · Shift+S skip · L band plan · T time marks · R record audio · Shift+R record IQ · O REC tab · D DECODE tab · I stats · ? keys |
 | Status strip | click **STATS** or **KEYS** (no function keys needed on a MacBook) |
 
 Settings are saved in `~/.config/subfloor/native.toml`.

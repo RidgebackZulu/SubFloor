@@ -1,0 +1,52 @@
+# Builds SubFloor from the checkout this file is in:
+#   cd linux/packaging && makepkg -si
+# For the AUR package (which fetches the source from GitHub), see aur/PKGBUILD.
+
+pkgname=subfloor
+pkgver=0.6.0
+pkgrel=1
+pkgdesc="SDRplay receiver with a GPU-drawn spectrum and waterfall, decoders, recording, a scanner and rigctl"
+arch=('x86_64' 'aarch64')
+url="https://github.com/RidgebackZulu/SubFloor"
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'fontconfig' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'libpulse')
+makedepends=('cargo' 'git')
+optdepends=(
+    'libsdrplay: an SDRplay RSP (or the API installer from sdrplay.com)'
+    'vulkan-radeon: Vulkan for AMD graphics'
+    'vulkan-intel: Vulkan for Intel graphics'
+    'wsjtx: FT8 and WSPR with rig control and the SubFloor Cable'
+    'fldigi: digital modes with rig control and the SubFloor Cable'
+)
+options=('!lto')
+
+_root() {
+    cd "$startdir/.."
+}
+
+pkgver() {
+    _root
+    printf "%s.r%s.g%s" "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" \
+        "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+    _root
+    export RUSTUP_TOOLCHAIN=stable
+    cargo build --release --locked -p sf-app
+}
+
+check() {
+    _root
+    export RUSTUP_TOOLCHAIN=stable
+    # The DSP, recording and decoder crates (the app's own tests need a GPU).
+    cargo test --release --locked -p sf-dsp -p sf-record -p sf-modem -p sf-audio
+}
+
+package() {
+    _root
+    install -Dm755 target/release/subfloor "$pkgdir/usr/bin/subfloor"
+    install -Dm644 packaging/subfloor.desktop "$pkgdir/usr/share/applications/subfloor.desktop"
+    install -Dm644 packaging/subfloor.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/subfloor.svg"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/subfloor/README.md"
+}

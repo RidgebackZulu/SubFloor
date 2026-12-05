@@ -21,6 +21,16 @@ pub struct Extras<'a> {
     /// A problem to show on the REC tab (a file that would not play).
     pub notice: Option<&'a str>,
     pub actions: &'a mut Vec<recordings::Action>,
+    pub links: Links<'a>,
+    pub scanner: &'a mut crate::scanner::Scanner,
+}
+
+/// The links to other programs, for the RADIO tab.
+pub struct Links<'a> {
+    /// The rigctl server's state (None while it is off).
+    pub rig: Option<crate::rigctl::ServerStatus>,
+    /// The sound server's outputs.
+    pub sinks: &'a [sf_audio::sinks::Sink],
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -39,19 +49,23 @@ pub fn show(
     let _ = ui.interact(rect, Id::unique("side panel"), Sense::hover());
     let pad = 14.0;
     let bar = Rect::from_min_size(pos2(rect.left() + pad, rect.top() + 16.0), vec2(rect.width() - 2.0 * pad, 38.0));
-    tabs(ui, skin, bar, s, radio, changed);
+    tabs(ui, skin, bar, s, radio, &x.scanner.state, changed);
     let area = Rect::from_min_max(pos2(bar.left(), bar.bottom() + 20.0), pos2(bar.right(), rect.bottom() - 14.0));
     match s.side_tab {
-        SideTab::Radio => panel::radio_tab(ui, skin, area, s, radio, changed),
+        SideTab::Radio => panel::radio_tab(ui, skin, area, s, radio, &x.links, changed),
         SideTab::Display => panel::display_tab(ui, skin, area, s, changed, colormap_changed),
         SideTab::List => bookmarks::tab(ui, skin, area, s, x.bookmarks, x.plan, changed),
+        SideTab::Scan => {
+            let open = radio.listener.squelch_open.load(std::sync::atomic::Ordering::Relaxed);
+            super::scan::tab(ui, skin, area, s, x.bookmarks, x.scanner, open, changed)
+        }
         SideTab::Rec => recordings::tab(ui, skin, area, s, radio, x.notice, x.actions, changed),
         SideTab::Decode => decoder::tab(ui, skin, area, s, radio, changed),
     }
 }
 
 /// The tabs: lit caps in a recessed track, each with a lamp for what it has going on.
-fn tabs(ui: &Ui, skin: &mut Skin, bar: Rect, s: &mut Settings, radio: &Radio, changed: &mut bool) {
+fn tabs(ui: &Ui, skin: &mut Skin, bar: Rect, s: &mut Settings, radio: &Radio, scan: &crate::scanner::State, changed: &mut bool) {
     controls::well(skin, bar, 8.0, 5.0);
     let inner = bar.shrink(4.0);
     let gap = 3.0;
@@ -65,6 +79,7 @@ fn tabs(ui: &Ui, skin: &mut Skin, bar: Rect, s: &mut Settings, radio: &Radio, ch
             SideTab::Radio => "the RSP: front end, sampling, device",
             SideTab::Display => "the spectrum and waterfall, and their overlays",
             SideTab::List => "bookmarks (K)",
+            SideTab::Scan => "the scanner (S starts and stops it)",
             SideTab::Rec => "recording, and the recordings (O)",
             SideTab::Decode => "the digital-mode decoder (D)",
         };
@@ -77,6 +92,12 @@ fn tabs(ui: &Ui, skin: &mut Skin, bar: Rect, s: &mut Settings, radio: &Radio, ch
             SideTab::Rec if recording => Some(skin.pal.red),
             SideTab::Rec if s.auto_record => Some(skin.pal.yellow),
             SideTab::Decode if s.decoder.is_some() => Some(skin.pal.green),
+            SideTab::Scan => match scan {
+                crate::scanner::State::Off => None,
+                crate::scanner::State::Stopped { .. } => Some(skin.pal.green),
+                crate::scanner::State::Listening { .. } => Some(skin.pal.accent),
+                _ => Some(skin.pal.yellow),
+            },
             _ => None,
         };
         if let Some(c) = activity {

@@ -375,7 +375,15 @@ fn tuning_dial(ui: &Ui, skin: &mut Skin, rect: Rect, s: &mut Settings, changed: 
 // MARK: The side panel
 
 /// The RADIO tab: the RSP's front end, sampling, and how the device is doing.
-pub fn radio_tab(ui: &mut Ui, skin: &mut Skin, area: Rect, s: &mut Settings, radio: &Radio, changed: &mut bool) {
+pub fn radio_tab(
+    ui: &mut Ui,
+    skin: &mut Skin,
+    area: Rect,
+    s: &mut Settings,
+    radio: &Radio,
+    links: &super::side::Links,
+    changed: &mut bool,
+) {
     let w = area.width();
     let x0 = area.left();
     let mut y = area.top();
@@ -550,6 +558,118 @@ pub fn radio_tab(ui: &mut Ui, skin: &mut Skin, area: Rect, s: &mut Settings, rad
             egui::FontId::monospace(10.5),
             c32a(c, alpha),
         );
+    }
+    y = sec.bottom() + 16.0;
+    connect(ui, skin, Rect::from_min_size(pos2(x0, y), vec2(w, 124.0)), s, radio, links, changed);
+}
+
+/// Links to other programs: the rigctl server, and the second audio output.
+fn connect(ui: &mut Ui, skin: &mut Skin, sec: Rect, s: &mut Settings, radio: &Radio, links: &super::side::Links, changed: &mut bool) {
+    section(ui, skin, sec, "CONNECT");
+    let pal = skin.pal.clone();
+    let x = sec.left() + 12.0;
+    let inner_w = sec.width() - 24.0;
+    let bw = 96.0;
+    let p = ui.painter().clone();
+    let status = |skin: &mut Skin, y: f32, text: &str, colour: [f32; 3], on: f32| {
+        lamp(skin, pos2(x + bw + 16.0, y + 13.0), 3.5, on, colour);
+        let clip = Rect::from_min_max(pos2(x + bw + 26.0, y), pos2(x + inner_w, y + 26.0));
+        p.with_clip_rect(clip).text(
+            pos2(clip.left(), y + 13.0),
+            Align2::LEFT_CENTER,
+            text,
+            egui::FontId::monospace(10.5),
+            c32a(pal.display_text, 0.8),
+        );
+    };
+
+    // Rig control.
+    let y = sec.top() + 18.0;
+    let tip = format!(
+        "a rigctld-compatible server, so WSJT-X, fldigi and loggers can read and set the frequency and mode.\nIn them choose \"Hamlib NET rigctl\", address 127.0.0.1:{}, PTT none.",
+        s.rigctl_port
+    );
+    if button(ui, skin, Id::unique("rigctl"), Rect::from_min_size(pos2(x, y), vec2(bw, 26.0)), "RIGCTL", s.rigctl_on, ButtonStyle::Led)
+        .on_hover_text(tip)
+        .clicked()
+    {
+        s.rigctl_on = !s.rigctl_on;
+        *changed = true;
+    }
+    let (text, colour, on) = match &links.rig {
+        None => ("off · for WSJT-X, fldigi, loggers".to_string(), skin.dim(), 0.2),
+        Some(st) if st.error.is_some() => (st.error.clone().unwrap_or_default(), pal.yellow, 1.0),
+        Some(st) => match &st.listening {
+            Some(addr) => (
+                format!("{addr} · {} client{}", st.clients, if st.clients == 1 { "" } else { "s" }),
+                pal.green,
+                if st.clients > 0 { 1.0 } else { 0.45 },
+            ),
+            None => ("starting…".into(), pal.yellow, 0.6),
+        },
+    };
+    status(skin, y, &text, colour, on);
+
+    // The second audio output.
+    let y = y + 34.0;
+    if button(ui, skin, Id::unique("digi"), Rect::from_min_size(pos2(x, y), vec2(bw, 26.0)), "DIGI OUT", s.digi_on, ButtonStyle::Led)
+        .on_hover_text("a second audio output for digital-mode programs: the receiver's audio before the mute, at its own level.\nWith SubFloor Cable, choose \"Monitor of SubFloor Cable\" as the input in WSJT-X or fldigi.")
+        .clicked()
+    {
+        s.digi_on = !s.digi_on;
+        *changed = true;
+    }
+    let (text, colour, on) = match radio.listener.digi_status() {
+        None => ("off · audio for WSJT-X, fldigi".to_string(), skin.dim(), 0.2),
+        Some(a) => match &a.error {
+            Some(e) => (e.clone(), pal.yellow, 1.0),
+            None if a.playing && s.digi_target == "cable" => ("playing into SubFloor Cable".into(), pal.green, 1.0),
+            None if a.playing => ("playing".into(), pal.green, 1.0),
+            None => ("connecting…".into(), pal.yellow, 0.6),
+        },
+    };
+    status(skin, y, &text, colour, on);
+
+    // Where it goes, and how loud.
+    let y = y + 34.0;
+    let mut targets: Vec<(String, String)> =
+        vec![("cable".into(), "SubFloor Cable (virtual)".into()), ("default".into(), "Default output".into())];
+    targets.extend(links.sinks.iter().map(|k| (k.name.clone(), k.description.clone())));
+    if !targets.iter().any(|t| t.0 == s.digi_target) {
+        targets.push((s.digi_target.clone(), s.digi_target.clone()));
+    }
+    let i = targets.iter().position(|t| t.0 == s.digi_target).unwrap_or(0);
+    let sel = Rect::from_min_size(pos2(x, y), vec2(inner_w - 132.0, 26.0));
+    controls::well(skin, sel, 6.0, 4.0);
+    let prev = Rect::from_min_size(sel.min + vec2(3.0, 3.0), vec2(20.0, 20.0));
+    let next = Rect::from_min_size(pos2(sel.right() - 23.0, sel.top() + 3.0), vec2(20.0, 20.0));
+    let dim_ink = c32a(pal.display_text, 0.6);
+    let mut pick = None;
+    if super::side::chip(ui, prev, Id::unique("digi prev"), "‹", dim_ink, &pal).on_hover_text("previous output").clicked() {
+        pick = Some((i + targets.len() - 1) % targets.len());
+    }
+    if super::side::chip(ui, next, Id::unique("digi next"), "›", dim_ink, &pal).on_hover_text("next output").clicked() {
+        pick = Some((i + 1) % targets.len());
+    }
+    let label_clip = Rect::from_min_max(pos2(prev.right() + 4.0, sel.top()), pos2(next.left() - 4.0, sel.bottom()));
+    p.with_clip_rect(label_clip).text(
+        label_clip.center(),
+        Align2::CENTER_CENTER,
+        &targets[i].1,
+        egui::FontId::proportional(11.5),
+        c32(pal.display_text),
+    );
+    if let Some(j) = pick {
+        s.digi_target = targets[j].0.clone();
+        *changed = true;
+    }
+    skin.silk(&p, pos2(sel.right() + 10.0, y + 13.0), Align2::LEFT_CENTER, "LEVEL", 8.0, skin.dim());
+    let fr = Rect::from_min_size(pos2(sec.right() - 12.0 - 84.0, y), vec2(84.0, 26.0));
+    let mut level = s.digi_level;
+    if fader(ui, skin, Id::unique("digi level"), fr, &mut level, 0.0, 1.0, false).on_hover_text(format!("{:.0} %", level * 100.0)).changed()
+    {
+        s.digi_level = level;
+        *changed = true;
     }
 }
 

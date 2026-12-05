@@ -2,7 +2,7 @@
 #
 # To change it, copy this file to ~/.config/subfloor/bandplan.toml and edit it there: that file then
 # replaces this one. SubFloor reads it when it starts. Get this copy with:
-#   subfloor-native --print-bandplan > ~/.config/subfloor/bandplan.toml
+#   subfloor --print-bandplan > ~/.config/subfloor/bandplan.toml
 #
 # Each [[band]]:
 #   name     the label
